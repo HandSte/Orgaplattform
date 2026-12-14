@@ -21,7 +21,7 @@ type CachedBoardSnapshot = {
 };
 
 type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string };
-type PendingListChange = { operation: 'create' | 'update'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
+type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
@@ -337,7 +337,9 @@ export default function BoardsPage() {
         const { operation, ...values } = item;
         const result = operation === 'create'
           ? await supabase!.from('lists').upsert(values, { onConflict: 'id' })
-          : await supabase!.from('lists').update({ name: item.name, updated_at: item.updated_at }).eq('id', item.id);
+          : operation === 'delete'
+            ? await supabase!.from('lists').delete().eq('id', item.id)
+            : await supabase!.from('lists').update({ name: item.name, updated_at: item.updated_at }).eq('id', item.id);
         if (result.error) { remaining.push(...queue.slice(index)); break; }
       }
       if (cancelled) return;
@@ -650,15 +652,65 @@ export default function BoardsPage() {
 
   async function deleteList(list: List) {
     const client = supabase;
-    if (!client || !canManageBoard) return;
-    const count = cards.filter((card) => card.list_id === list.id).length;
+    if (!client || !canManageBoard || !userId) return;
+    const listCards = cards.filter((card) => card.list_id === list.id);
+    const count = listCards.length;
     if (!window.confirm(`Liste „${list.name}“ wirklich löschen?${count ? ` Dabei werden auch ${count} Aufgabe(n) gelöscht.` : ''}`)) return;
-    const { error } = await client.from('lists').delete().eq('id', list.id);
-    if (error) setNotice(error.message);
-    else {
+
+    const removeLocally = () => {
       setLists((current) => current.filter((item) => item.id !== list.id));
       setCards((current) => current.filter((card) => card.list_id !== list.id));
+      const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, list.board_id));
+      if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, list.board_id), {
+        ...cached,
+        lists: cached.lists.filter((item) => item.id !== list.id),
+        cards: cached.cards.filter((card) => card.list_id !== list.id),
+      });
+    };
+
+    if (!navigator.onLine) {
+      if (count > 0) {
+        setNotice('Eine Liste mit Aufgaben kann derzeit nur mit Internetverbindung gelöscht werden. Bitte synchronisiere zuerst die Aufgaben.');
+        return;
+      }
+      const key = pendingListsKey(userId);
+      const queue = readEssentiaCache<PendingListChange[]>(key) ?? [];
+      const wasCreatedOffline = queue.some((item) => item.id === list.id && item.operation === 'create');
+      const remaining = queue.filter((item) => item.id !== list.id);
+      if (!wasCreatedOffline) remaining.push({
+        operation: 'delete', id: list.id, board_id: list.board_id,
+        name: list.name, updated_at: new Date().toISOString(),
+      });
+      writeEssentiaCache(key, remaining);
+      setPendingListCount(remaining.length);
+      removeLocally();
+      setNotice(wasCreatedOffline
+        ? 'Offline erstellte Liste lokal entfernt; es ist keine Synchronisierung nötig.'
+        : 'Liste lokal gelöscht und zur Synchronisierung vorgemerkt.');
+      return;
     }
+
+    const { error } = await client.from('lists').delete().eq('id', list.id);
+    if (error) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
+        if (count > 0) {
+          setNotice('Die Verbindung ist abgebrochen. Die Liste mit Aufgaben wurde nicht lokal gelöscht, damit keine Änderungen verloren gehen.');
+          return;
+        }
+        const key = pendingListsKey(userId);
+        const queue = readEssentiaCache<PendingListChange[]>(key) ?? [];
+        const wasCreatedOffline = queue.some((item) => item.id === list.id && item.operation === 'create');
+        const remaining = queue.filter((item) => item.id !== list.id);
+        if (!wasCreatedOffline) remaining.push({
+          operation: 'delete', id: list.id, board_id: list.board_id,
+          name: list.name, updated_at: new Date().toISOString(),
+        });
+        writeEssentiaCache(key, remaining);
+        setPendingListCount(remaining.length);
+        removeLocally();
+        setNotice('Verbindung unterbrochen. Liste lokal gelöscht und zur Synchronisierung vorgemerkt.');
+      } else setNotice(error.message);
+    } else removeLocally();
   }
 
   async function addCard(listId: string) {
