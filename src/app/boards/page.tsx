@@ -20,6 +20,8 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
+type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
+
 type PendingCardCreate = {
   id: string;
   operation?: 'create' | 'update';
@@ -106,6 +108,7 @@ export default function BoardsPage() {
   const [loading, setLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCardCount, setPendingCardCount] = useState(0);
+  const [pendingChecklistCount, setPendingChecklistCount] = useState(0);
   const [notice, setNotice] = useState('');
   const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
@@ -260,6 +263,64 @@ export default function BoardsPage() {
     const queued = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
     setPendingCardCount(queued.length);
   }, [userId]);
+
+  useEffect(() => {
+    if (!userId) {
+      setPendingChecklistCount(0);
+      return;
+    }
+    const key = `essentia.offline.${userId}.pending-checklist`;
+    const queued = readEssentiaCache<PendingChecklistAction[]>(key) ?? [];
+    setPendingChecklistCount(queued.length);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase) return;
+    let cancelled = false;
+    const syncChecklist = async () => {
+      const key = `essentia.offline.${userId}.pending-checklist`;
+      const queue = readEssentiaCache<PendingChecklistAction[]>(key) ?? [];
+      if (!queue.length) {
+        setPendingChecklistCount(0);
+        return;
+      }
+      const remaining: PendingChecklistAction[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const action = queue[index];
+        let error = null;
+        if (action.operation === 'create') {
+          const result = await supabase!.from('card_checklist_items').upsert({
+            id: action.id, card_id: action.card_id, title: action.title,
+            completed: action.completed, position: action.position, created_by: action.created_by,
+          }, { onConflict: 'id' });
+          error = result.error;
+        } else if (action.operation === 'update') {
+          const result = await supabase!.from('card_checklist_items')
+            .update({ completed: action.completed, updated_at: action.updated_at }).eq('id', action.id);
+          error = result.error;
+        } else {
+          const result = await supabase!.from('card_checklist_items').delete().eq('id', action.id);
+          error = result.error;
+        }
+        if (error) {
+          remaining.push(...queue.slice(index));
+          break;
+        }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      setPendingChecklistCount(remaining.length);
+      if (remaining.length < queue.length) {
+        setNotice(remaining.length
+          ? 'Ein Teil der Checklistenänderungen wurde synchronisiert. Weitere Änderungen warten noch.'
+          : 'Alle Checklistenänderungen wurden synchronisiert.');
+        if (selectedBoardId) void loadBoard(selectedBoardId);
+      }
+    };
+    void syncChecklist();
+    return () => { cancelled = true; };
+  }, [isOnline, userId, selectedBoardId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase || pendingCardCount === 0) return;
@@ -675,6 +736,7 @@ export default function BoardsPage() {
 
         {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Gespeicherte Boards bleiben verfügbar. Neue Aufgaben können offline angelegt werden.</div>}
         {pendingCardCount > 0 && <div className="notice" role="status">{pendingCardCount} Aufgabe(n) warten auf Synchronisierung.</div>}
+        {pendingChecklistCount > 0 && <div className="notice" role="status">{pendingChecklistCount} Checklistenänderung(en) warten auf Synchronisierung.</div>}
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')} aria-label="Hinweis schließen">×</button></div>}
 
         <section className="board-strip-section">
