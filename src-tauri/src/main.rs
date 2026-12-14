@@ -42,10 +42,25 @@ fn main() {
             let resource_dir = app.path().resource_dir()?;
             log_message(&setup_log, &format!("Resource-Verzeichnis: {}", resource_dir.display()));
 
-            let desktop_dir = resource_dir.join("resources").join("desktop");
-            let node_exe = desktop_dir.join("node.exe");
-            let server_js = desktop_dir.join("server.js");
+            // Tauri may return Windows verbatim paths (\\\\?\\C:\\...). Node.js
+            // does not reliably resolve these as its entry-point argument.
+            let normalize_windows_path = |path: PathBuf| -> PathBuf {
+                let value = path.to_string_lossy();
+                if let Some(stripped) = value.strip_prefix(r"\\?\\") {
+                    PathBuf::from(stripped)
+                } else {
+                    path
+                }
+            };
+
+            let desktop_dir = normalize_windows_path(
+                resource_dir.join("resources").join("desktop")
+            );
+            let node_exe = normalize_windows_path(desktop_dir.join("node.exe"));
+            let server_js = normalize_windows_path(desktop_dir.join("server.js"));
             log_message(&setup_log, &format!("Desktop-Runtime: {}", desktop_dir.display()));
+            log_message(&setup_log, &format!("Node.js-Pfad: {}", node_exe.display()));
+            log_message(&setup_log, &format!("Server-Pfad: {}", server_js.display()));
 
             if !node_exe.exists() || !server_js.exists() {
                 let message = format!(
