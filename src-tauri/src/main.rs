@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::Write,
     net::TcpStream,
     path::PathBuf,
@@ -33,7 +33,7 @@ fn log_message(path: &PathBuf, message: &str) {
 
 fn main() {
     let diagnostic_log = log_path();
-    log_message(&setup_log, "\n--- Essentia Desktop Start ---");
+    log_message(&diagnostic_log, "\n--- Essentia Desktop Start ---");
     let setup_log = diagnostic_log.clone();
 
     tauri::Builder::default()
