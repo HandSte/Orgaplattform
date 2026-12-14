@@ -46,3 +46,16 @@ Die aktuelle Supabase-Struktur ist unter `supabase/migrations/20260911_initial_o
 ## Branding
 
 Die Anwendung wird als **Essentia** geführt. Das bereitgestellte Essentia-Logo ist als `public/essentia-logo.png` Bestandteil der Oberfläche und wird nicht durch ein generiertes Ersatzmotiv ersetzt.
+
+
+## Essentia Desktop für Windows
+
+Die Windows-Desktop-App basiert auf Tauri 2 und öffnet die bestehende, gehostete Essentia-Anwendung in einem eigenen Programmfenster. Anmeldung, Daten und Echtzeit-Synchronisierung laufen weiterhin über dieselbe Essentia-Webanwendung und dasselbe Supabase-Projekt.
+
+### Windows-Installer bauen
+
+Der Workflow `.github/workflows/desktop-windows.yml` baut einen NSIS-Installer für Windows 10/11. Er kann in GitHub Actions manuell gestartet werden oder läuft automatisch bei Änderungen an der Tauri-Konfiguration bzw. am Essentia-App-Logo.
+
+Das fertige Installationsprogramm wird als GitHub Actions Artifact `Essentia-Windows-Installer` bereitgestellt. Die App benötigt aktuell eine Internetverbindung; Offline-Betrieb ist nicht Bestandteil dieser ersten Desktop-Ausbaustufe.
+
+Die Installer-Builds sind zunächst nicht code-signiert. Windows kann deshalb beim Start des Installers eine SmartScreen-Warnung anzeigen.
