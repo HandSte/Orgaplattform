@@ -103,7 +103,7 @@ export default function AppIntegrated() {
           </ScrollView>
         </View>
       </View> : null}
-      {view !== 'overview' ? <MobileIntegrationHub supabase={supabase} userId={userId} selectedBoard={selectedBoard} boards={boards} onSelectedBoardChange={setSelectedBoard} onOpenCard={(card: Card) => { setOpenCardId(card.id); setView('overview'); }} view={view} onViewChange={setView} showTabs={false} /> : null}
+      {view !== 'overview' ? <MobileIntegrationHub supabase={supabase} userId={userId} selectedBoard={selectedBoard} boards={boards} onSelectedBoardChange={setSelectedBoard} onBoardDeleted={(boardId) => { const remaining = boards.filter(board => board.id !== boardId); setBoards(remaining); setSelectedBoard(remaining[0]?.id ?? null); setView('boards'); }} onOpenCard={(card: Card) => { setOpenCardId(card.id); setView('overview'); }} view={view} onViewChange={setView} showTabs={false} /> : null}
     </View> : null}
   </View></AppErrorBoundary>;
 }
