@@ -377,8 +377,13 @@ export default function BoardsPage() {
       .eq('id', activeBoard.id)
       .select()
       .single();
-    if (error || !data) setNotice(error?.message ?? 'Board konnte nicht gespeichert werden.');
-    else {
+    if (error || !data) {
+      if (error?.code === '23505' || error?.message?.includes('Boardname')) {
+        setDuplicateNameMessage(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
+      } else {
+        setNotice(error?.message ?? 'Board konnte nicht gespeichert werden.');
+      }
+    } else {
       setBoards((current) => current.map((board) => (board.id === activeBoard.id ? (data as Board) : board)));
       setShowBoardSettings(false);
     }
