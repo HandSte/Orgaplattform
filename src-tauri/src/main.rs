@@ -46,7 +46,7 @@ fn main() {
             // does not reliably resolve these as its entry-point argument.
             let normalize_windows_path = |path: PathBuf| -> PathBuf {
                 let value = path.to_string_lossy();
-                if let Some(stripped) = value.strip_prefix(r"\\?\\") {
+                if let Some(stripped) = value.strip_prefix(r"\\?\") {
                     PathBuf::from(stripped)
                 } else {
                     path
