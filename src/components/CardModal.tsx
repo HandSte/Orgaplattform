@@ -23,7 +23,83 @@ export default function CardModal({ card, onClose, onSaved, onDeleted }: Props) 
   useEffect(() => { setTitle(card.title); setDescription(card.description ?? ''); setDueAt(card.due_at ? card.due_at.slice(0, 10) : ''); setPriority(card.priority ?? 'normal'); setAssigneeIds(card.assignee_id ? [card.assignee_id] : []); setListId(card.list_id); loadComments(); loadBoardContext(); loadAttachments(); loadChecklist(); }, [card.id, card.list_id]);
   useEffect(() => { const client = supabase; if (!client) return; const channel = client.channel(`card-live-${card.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'card_comments', filter: `card_id=eq.${card.id}` }, () => loadComments()).on('postgres_changes', { event: '*', schema: 'public', table: 'card_attachments', filter: `card_id=eq.${card.id}` }, () => loadAttachments()).on('postgres_changes', { event: '*', schema: 'public', table: 'card_checklist_items', filter: `card_id=eq.${card.id}` }, () => loadChecklist()).subscribe(); return () => { client.removeChannel(channel); }; }, [card.id]);
   function toggleAssignee(id: string) { setAssigneeIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]); }
-  async function save() { const client = supabase; if (!client || !title.trim()) return; setSaving(true); setNotice(''); let savedCard: Card | null = null; const { data, error } = await client.from('cards').update({ title: title.trim(), description: description.trim() || null, due_at: dueAt ? `${dueAt}T23:59:59Z` : null, priority, assignee_id: assigneeIds[0] || null }).eq('id', card.id).select().single(); if (error || !data) { setNotice(error?.message ?? 'Aufgabe konnte nicht gespeichert werden.'); setSaving(false); return; } savedCard = data as Card; const { error: assignmentDeleteError } = await client.from('card_assignees').delete().eq('card_id', card.id); if (assignmentDeleteError) { setNotice(assignmentDeleteError.message); setSaving(false); return; } if (assigneeIds.length) { const { error: assignmentInsertError } = await client.from('card_assignees').insert(assigneeIds.map((user_id) => ({ card_id: card.id, user_id }))); if (assignmentInsertError) { setNotice(assignmentInsertError.message); setSaving(false); return; } } if (listId !== card.list_id) { const { data: moved, error: moveError } = await client.rpc('move_card', { p_card_id: card.id, p_target_list_id: listId, p_before_card_id: null }); if (moveError || !moved) { setNotice(moveError?.message ?? 'Status konnte nicht geändert werden. Die übrigen Änderungen wurden gespeichert.'); onSaved(savedCard); setSaving(false); return; } savedCard = moved as Card; } onSaved(savedCard); setSaving(false); }
+  async function save() {
+    const client = supabase;
+    if (!client || !title.trim()) return;
+    setSaving(true);
+    setNotice('');
+    const updates = {
+      title: title.trim(),
+      description: description.trim() || null,
+      due_at: dueAt ? `${dueAt}T23:59:59Z` : null,
+      priority,
+      assignee_id: assigneeIds[0] || null,
+      list_id: listId,
+      updated_at: new Date().toISOString(),
+    };
+    if (!navigator.onLine) {
+      const { data: session } = await client.auth.getSession();
+      const userId = session.session?.user?.id;
+      if (!userId) {
+        setNotice('Offline-Speichern ist nur mit einer bereits angemeldeten Sitzung möglich.');
+        setSaving(false);
+        return;
+      }
+      const key = `essentia.offline.${userId}.pending-card-creates`;
+      let queue: Array<Record<string, unknown>> = [];
+      try { queue = JSON.parse(window.localStorage.getItem(key) || '[]'); } catch {}
+      queue.push({ id: card.id, operation: 'update', ...updates, assignee_ids: assigneeIds });
+      try { window.localStorage.setItem(key, JSON.stringify(queue)); } catch {
+        setNotice('Lokaler Speicher ist nicht verfügbar. Änderungen konnten nicht vorgemerkt werden.');
+        setSaving(false);
+        return;
+      }
+      const savedCard: Card = { ...card, ...updates };
+      onSaved(savedCard);
+      setNotice('Änderungen lokal gespeichert. Sie werden bei bestehender Internetverbindung synchronisiert.');
+      setSaving(false);
+      return;
+    }
+    const { data, error } = await client.from('cards').update({
+      title: updates.title,
+      description: updates.description,
+      due_at: updates.due_at,
+      priority: updates.priority,
+      assignee_id: updates.assignee_id,
+    }).eq('id', card.id).select().single();
+    if (error || !data) {
+      setNotice(error?.message ?? 'Aufgabe konnte nicht gespeichert werden.');
+      setSaving(false);
+      return;
+    }
+    let savedCard = data as Card;
+    const { error: assignmentDeleteError } = await client.from('card_assignees').delete().eq('card_id', card.id);
+    if (assignmentDeleteError) {
+      setNotice(assignmentDeleteError.message);
+      setSaving(false);
+      return;
+    }
+    if (assigneeIds.length) {
+      const { error: assignmentInsertError } = await client.from('card_assignees').insert(assigneeIds.map((user_id) => ({ card_id: card.id, user_id })));
+      if (assignmentInsertError) {
+        setNotice(assignmentInsertError.message);
+        setSaving(false);
+        return;
+      }
+    }
+    if (listId !== card.list_id) {
+      const { data: moved, error: moveError } = await client.rpc('move_card', { p_card_id: card.id, p_target_list_id: listId, p_before_card_id: null });
+      if (moveError || !moved) {
+        setNotice(moveError?.message ?? 'Status konnte nicht geändert werden. Die übrigen Änderungen wurden gespeichert.');
+        onSaved(savedCard);
+        setSaving(false);
+        return;
+      }
+      savedCard = moved as Card;
+    }
+    onSaved(savedCard);
+    setSaving(false);
+  }
   async function addChecklistItem() { const client = supabase; if (!client || !checkTitle.trim()) return; const { data: session } = await client.auth.getSession(); const user = session.session?.user; if (!user) return setNotice('Bitte zuerst anmelden.'); const position = checklist.length ? Math.max(...checklist.map((item) => Number(item.position))) + 1 : 0; const { error } = await client.from('card_checklist_items').insert({ card_id: card.id, title: checkTitle.trim(), created_by: user.id, position }); if (error) setNotice(error.message); else { setCheckTitle(''); await loadChecklist(); } }
   async function toggleChecklistItem(item: CardChecklistItem) { const client = supabase; if (!client) return; const completed = !item.completed; setChecklist((items) => items.map((x) => x.id === item.id ? { ...x, completed } : x)); const { error } = await client.from('card_checklist_items').update({ completed, updated_at: new Date().toISOString() }).eq('id', item.id); if (error) { setNotice(error.message); await loadChecklist(); } }
   async function deleteChecklistItem(item: CardChecklistItem) { const client = supabase; if (!client || !window.confirm(`Punkt „${item.title}“ löschen?`)) return; const { error } = await client.from('card_checklist_items').delete().eq('id', item.id); if (error) setNotice(error.message); else setChecklist((items) => items.filter((x) => x.id !== item.id)); }
