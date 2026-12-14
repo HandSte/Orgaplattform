@@ -14,7 +14,7 @@ on:
       - "tsconfig.json"
       - ".github/workflows/desktop-windows.yml"
   push:
-    branches: [main]
+    branches: [main, feature/essentia-desktop-offline-sync]
     paths:
       - "src/**"
       - "src-tauri/**"
