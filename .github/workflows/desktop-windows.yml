@@ -5,9 +5,14 @@ on:
   push:
     branches: [main]
     paths:
+      - "src/**"
       - "src-tauri/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - "next.config.*"
+      - "tsconfig.json"
       - ".github/workflows/desktop-windows.yml"
-      - "public/essentia-logo.png"
 
 permissions:
   contents: write
