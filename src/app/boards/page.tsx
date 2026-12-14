@@ -568,17 +568,6 @@ export default function BoardsPage() {
           </div>
         )}
 
-        {duplicateNameMessage && (
-          <div className="board-create-overlay" role="alertdialog" aria-modal="true" aria-labelledby="duplicate-board-title">
-            <div className="board-create-dialog" style={{ maxWidth: 420 }}>
-              <header>
-                <div><p className="eyebrow">Hinweis</p><h2 id="duplicate-board-title">Boardname bereits vorhanden</h2><p>{duplicateNameMessage}</p></div>
-              </header>
-              <footer><button className="primary" autoFocus onClick={() => setDuplicateNameMessage('')}>Verstanden</button></footer>
-            </div>
-          </div>
-        )}
-
         {showCreate && (
           <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="create-board-title">
             <div className="board-create-dialog">
@@ -607,6 +596,17 @@ export default function BoardsPage() {
                 ) : <div className="member-picker-empty">Es wurden noch keine weiteren Teammitglieder gefunden. Du kannst sie später über die Teamverwaltung hinzufügen.</div>}
               </div>
               <footer><button className="ghost" onClick={() => setShowCreate(false)}>Abbrechen</button><button className="primary" onClick={() => void createBoard()} disabled={creating || !newBoardName.trim()}>{creating ? 'Wird erstellt …' : 'Board erstellen'}</button></footer>
+            </div>
+          </div>
+        )}
+
+        {duplicateNameMessage && (
+          <div className="board-create-overlay" role="alertdialog" aria-modal="true" aria-labelledby="duplicate-board-title" style={{ position: 'fixed', inset: 0, zIndex: 10000 }}>
+            <div className="board-create-dialog" style={{ maxWidth: 420 }}>
+              <header>
+                <div><p className="eyebrow">Hinweis</p><h2 id="duplicate-board-title">Boardname bereits vorhanden</h2><p>{duplicateNameMessage}</p></div>
+              </header>
+              <footer><button className="primary" autoFocus onClick={() => setDuplicateNameMessage('')}>Verstanden</button></footer>
             </div>
           </div>
         )}
