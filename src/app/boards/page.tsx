@@ -32,6 +32,7 @@ type PendingCardCreate = {
   due_at?: string | null;
   created_by?: string | null;
   updated_at?: string;
+  assignee_ids?: string[];
 };
 
 function readEssentiaCache<T>(key: string): T | null {
@@ -242,10 +243,18 @@ export default function BoardsPage() {
       const remaining: PendingCardCreate[] = [];
       for (const item of queue) {
         if (cancelled) return;
-        const { id, operation, ...values } = item;
+        const { id, operation, assignee_ids, ...values } = item;
         const { error } = operation === 'update'
           ? await supabase!.from('cards').update(values).eq('id', id)
           : await supabase!.from('cards').upsert({ id, ...values }, { onConflict: 'id' });
+        if (!error && assignee_ids) {
+          const { error: clearError } = await supabase!.from('card_assignees').delete().eq('card_id', id);
+          if (clearError) { remaining.push(item); remaining.push(...queue.slice(queue.indexOf(item) + 1)); break; }
+          if (assignee_ids.length) {
+            const { error: assignError } = await supabase!.from('card_assignees').insert(assignee_ids.map((user_id) => ({ card_id: id, user_id })));
+            if (assignError) { remaining.push(item); remaining.push(...queue.slice(queue.indexOf(item) + 1)); break; }
+          }
+        }
         if (error) {
           remaining.push(item);
           remaining.push(...queue.slice(queue.indexOf(item) + 1));
