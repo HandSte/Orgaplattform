@@ -33,6 +33,7 @@ export default function BoardsPage() {
   const [activeRole, setActiveRole] = useState<BoardRole | null>(null);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
+  const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [showBoardSettings, setShowBoardSettings] = useState(false);
@@ -222,7 +223,7 @@ export default function BoardsPage() {
     if (!client || !userId || !newBoardName.trim() || creating) return;
     const normalizedName = newBoardName.trim().toLocaleLowerCase('de-DE');
     if (boards.some((board) => board.name.trim().toLocaleLowerCase('de-DE') === normalizedName)) {
-      setNotice(`Du hast bereits ein Board mit dem Namen „${newBoardName.trim()}“. Bitte wähle einen anderen Namen.`);
+      setDuplicateNameMessage(`Der Boardname „${newBoardName.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
       return;
     }
     setCreating(true);
@@ -354,7 +355,7 @@ export default function BoardsPage() {
     if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard) return;
     const normalizedName = boardNameDraft.trim().toLocaleLowerCase('de-DE');
     if (boards.some((board) => board.id !== activeBoard.id && board.name.trim().toLocaleLowerCase('de-DE') === normalizedName)) {
-      setNotice(`Du hast bereits ein anderes Board mit dem Namen „${boardNameDraft.trim()}“. Bitte wähle einen anderen Namen.`);
+      setDuplicateNameMessage(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
       return;
     }
     setSavingBoard(true);
@@ -563,6 +564,17 @@ export default function BoardsPage() {
                 <button className="danger" onClick={() => void deleteBoard()} disabled={!canManageBoard}>Board löschen</button>
                 <div className="top-actions"><button className="ghost" onClick={() => setShowBoardSettings(false)}>Abbrechen</button><button className="primary" onClick={() => void saveBoardSettings()} disabled={savingBoard || !boardNameDraft.trim()}>{savingBoard ? 'Speichern …' : 'Speichern'}</button></div>
               </footer>
+            </div>
+          </div>
+        )}
+
+        {duplicateNameMessage && (
+          <div className="board-create-overlay" role="alertdialog" aria-modal="true" aria-labelledby="duplicate-board-title">
+            <div className="board-create-dialog" style={{ maxWidth: 420 }}>
+              <header>
+                <div><p className="eyebrow">Hinweis</p><h2 id="duplicate-board-title">Boardname bereits vorhanden</h2><p>{duplicateNameMessage}</p></div>
+              </header>
+              <footer><button className="primary" autoFocus onClick={() => setDuplicateNameMessage('')}>Verstanden</button></footer>
             </div>
           </div>
         )}
