@@ -57,6 +57,33 @@ const boardSnapshotCacheKey = (userId: string, boardId: string) =>
   `essentia.offline.${userId}.board.${boardId}`;
 const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-card-creates`;
 
+function applyPendingCardChanges(cards: Card[], userId: string): Card[] {
+  const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+  let result = [...cards];
+  for (const item of queue) {
+    if (item.operation === 'update') {
+      const { operation: _operation, assignee_ids: _assignees, ...changes } = item;
+      result = result.map((card) => card.id === item.id ? { ...card, ...changes } as Card : card);
+    } else if (!result.some((card) => card.id === item.id) && item.list_id && item.title) {
+      const now = new Date().toISOString();
+      result.push({
+        id: item.id,
+        list_id: item.list_id,
+        title: item.title,
+        description: item.description ?? null,
+        position: item.position ?? 0,
+        priority: item.priority ?? 'normal',
+        assignee_id: item.assignee_id ?? null,
+        due_at: item.due_at ?? null,
+        created_by: item.created_by ?? null,
+        created_at: now,
+        updated_at: item.updated_at ?? now,
+      });
+    }
+  }
+  return result;
+}
+
 const roleLabels: Record<BoardRole, string> = {
   owner: 'Eigentümer',
   admin: 'Administrator',
@@ -163,7 +190,7 @@ export default function BoardsPage() {
       }
       setNotice('Offline-Modus: Dieses Board zeigt den zuletzt synchronisierten Stand. Änderungen sind derzeit noch nicht offline speicherbar.');
       setLists(cached.lists);
-      setCards(cached.cards);
+      setCards(applyPendingCardChanges(cached.cards, userId));
       setProfiles(cached.profiles);
       setActiveRole(cached.role);
       return;
@@ -178,7 +205,7 @@ export default function BoardsPage() {
     };
     writeEssentiaCache(boardSnapshotCacheKey(userId, boardId), nextSnapshot);
     setLists(nextSnapshot.lists);
-    setCards(nextSnapshot.cards);
+    setCards(applyPendingCardChanges(nextSnapshot.cards, userId));
     setProfiles(nextSnapshot.profiles);
     setActiveRole(nextSnapshot.role);
   }
