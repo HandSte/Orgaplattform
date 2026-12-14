@@ -28,7 +28,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "resources": ["resources/desktop/**"],
+    "resources": ["resources/desktop/"],
     "category": "Productivity",
     "shortDescription": "Essentia – Alles Wesentliche. Ein Ort.",
     "longDescription": "Die Essentia Desktop-Anwendung für Aufgaben, Boards und Teamarbeit.",
