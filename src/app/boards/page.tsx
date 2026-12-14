@@ -20,6 +20,7 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
+type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string };
 type PendingListChange = { operation: 'create' | 'update'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
@@ -61,6 +62,7 @@ const boardSnapshotCacheKey = (userId: string, boardId: string) =>
   `essentia.offline.${userId}.board.${boardId}`;
 const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-card-creates`;
 const pendingListsKey = (userId: string) => `essentia.offline.${userId}.pending-lists`;
+const pendingBoardsKey = (userId: string) => `essentia.offline.${userId}.pending-board-updates`;
 
 function applyPendingCardChanges(cards: Card[], userId: string): Card[] {
   const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
@@ -296,6 +298,30 @@ export default function BoardsPage() {
     const queued = readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? [];
     setPendingCommentCount(queued.length);
   }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase) return;
+    let cancelled = false;
+    const syncBoardUpdates = async () => {
+      const key = pendingBoardsKey(userId);
+      const queue = readEssentiaCache<PendingBoardUpdate[]>(key) ?? [];
+      if (!queue.length) return;
+      const remaining: PendingBoardUpdate[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const { error } = await supabase!.from('boards').update({ name: queue[index].name, description: queue[index].description, updated_at: queue[index].updated_at }).eq('id', queue[index].id);
+        if (error) { remaining.push(...queue.slice(index)); break; }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      if (remaining.length < queue.length) {
+        setNotice(remaining.length ? 'Ein Teil der Board-Änderungen wurde synchronisiert.' : 'Board-Änderungen wurden synchronisiert.');
+        void loadBoards();
+      }
+    };
+    void syncBoardUpdates();
+    return () => { cancelled = true; };
+  }, [isOnline, userId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
@@ -768,9 +794,22 @@ export default function BoardsPage() {
 
   async function saveBoardSettings() {
     const client = supabase;
-    if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard) return;
+    if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard || !userId) return;
     const cleanName = boardNameDraft.trim();
     const normalizeBoardName = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('de-DE');
+    if (!navigator.onLine) {
+      const updatedAt = new Date().toISOString();
+      const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt };
+      const queue = readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId)) ?? [];
+      writeEssentiaCache(pendingBoardsKey(userId), [...queue.filter((item) => item.id !== activeBoard.id), update]);
+      const updatedBoard = { ...activeBoard, name: update.name, description: update.description, updated_at: updatedAt };
+      setBoards((current) => current.map((board) => board.id === activeBoard.id ? updatedBoard : board));
+      const cachedBoards = readEssentiaCache<Board[]>(boardsCacheKey(userId)) ?? [];
+      writeEssentiaCache(boardsCacheKey(userId), cachedBoards.map((board) => board.id === activeBoard.id ? updatedBoard : board));
+      setShowBoardSettings(false);
+      setNotice('Board-Einstellungen offline gespeichert. Sie werden bei bestehender Verbindung synchronisiert.');
+      return;
+    }
     // Vor dem Speichern frisch aus der Datenbank lesen, damit auch zwischenzeitlich
     // hinzugekommene oder lokal noch nicht geladene Boards berücksichtigt werden.
     const { data: existingBoards, error: existingBoardsError } = await client
