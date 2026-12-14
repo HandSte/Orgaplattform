@@ -111,6 +111,7 @@ export default function BoardsPage() {
   const [loading, setLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCardCount, setPendingCardCount] = useState(0);
+  const [pendingListCount, setPendingListCount] = useState(0);
   const [pendingChecklistCount, setPendingChecklistCount] = useState(0);
   const [pendingCommentCount, setPendingCommentCount] = useState(0);
   const [notice, setNotice] = useState('');
@@ -261,6 +262,15 @@ export default function BoardsPage() {
 
   useEffect(() => {
     if (!userId) {
+      setPendingListCount(0);
+      return;
+    }
+    const queued = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+    setPendingListCount(queued.length);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) {
       setPendingCardCount(0);
       return;
     }
@@ -306,6 +316,7 @@ export default function BoardsPage() {
       }
       if (cancelled) return;
       writeEssentiaCache(key, remaining);
+      setPendingListCount(remaining.length);
       if (remaining.length < queue.length) {
         setNotice(remaining.length ? 'Ein Teil der Listenänderungen wurde synchronisiert.' : 'Alle Listenänderungen wurden synchronisiert.');
         if (selectedBoardId) void loadBoard(selectedBoardId);
@@ -558,6 +569,7 @@ export default function BoardsPage() {
       const localList: List = { id: crypto.randomUUID(), board_id: activeBoard.id, name: name.trim(), position, created_at: now, updated_at: now };
       const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
       writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'create', ...localList }]);
+      setPendingListCount(queue.length + 1);
       setLists((current) => [...current, localList]);
       const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
       if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, lists: [...cached.lists, localList] });
@@ -575,6 +587,7 @@ export default function BoardsPage() {
         const localList: List = { id: crypto.randomUUID(), board_id: activeBoard.id, name: name.trim(), position, created_at: now, updated_at: now };
         const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
         writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'create', ...localList }]);
+        setPendingListCount(queue.length + 1);
         setLists((current) => [...current, localList]);
         setNotice('Verbindung unterbrochen. Liste lokal gespeichert und zur Synchronisierung vorgemerkt.');
       } else setNotice(error.message);
@@ -590,6 +603,7 @@ export default function BoardsPage() {
     if (!navigator.onLine) {
       const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
       writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+      setPendingListCount(queue.length + 1);
       setLists((current) => current.map((item) => (item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item)));
       const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, list.board_id));
       if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, list.board_id), { ...cached, lists: cached.lists.map((item) => item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item) });
@@ -601,6 +615,7 @@ export default function BoardsPage() {
       if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
         const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
         writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+        setPendingListCount(queue.length + 1);
         setLists((current) => current.map((item) => item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item));
         setNotice('Verbindung unterbrochen. Listenname lokal geändert und vorgemerkt.');
       } else setNotice(error.message);
@@ -842,6 +857,7 @@ export default function BoardsPage() {
         </header>
 
         {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Gespeicherte Boards bleiben verfügbar. Neue Aufgaben können offline angelegt werden.</div>}
+        {pendingListCount > 0 && <div className="notice" role="status">{pendingListCount} Listenänderung(en) warten auf Synchronisierung.</div>}
         {pendingCardCount > 0 && <div className="notice" role="status">{pendingCardCount} Aufgabe(n) warten auf Synchronisierung.</div>}
         {pendingChecklistCount > 0 && <div className="notice" role="status">{pendingChecklistCount} Checklistenänderung(en) warten auf Synchronisierung.</div>}
         {pendingCommentCount > 0 && <div className="notice" role="status">{pendingCommentCount} Kommentar(e) warten auf Synchronisierung.</div>}
