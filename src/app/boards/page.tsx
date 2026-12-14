@@ -835,11 +835,24 @@ export default function BoardsPage() {
     if (error || !data) {
       if (error?.code === '23505' || error?.message?.includes('Boardname')) {
         window.alert(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
+      } else if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error?.message ?? '')) {
+        const updatedAt = new Date().toISOString();
+        const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt };
+        const queue = readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId)) ?? [];
+        writeEssentiaCache(pendingBoardsKey(userId), [...queue.filter((item) => item.id !== activeBoard.id), update]);
+        const updatedBoard = { ...activeBoard, name: update.name, description: update.description, updated_at: updatedAt };
+        setBoards((current) => current.map((board) => board.id === activeBoard.id ? updatedBoard : board));
+        const cachedBoards = readEssentiaCache<Board[]>(boardsCacheKey(userId)) ?? [];
+        writeEssentiaCache(boardsCacheKey(userId), cachedBoards.map((board) => board.id === activeBoard.id ? updatedBoard : board));
+        setShowBoardSettings(false);
+        setNotice('Verbindung unterbrochen. Board-Einstellungen lokal gespeichert und vorgemerkt.');
       } else {
         window.alert(error?.message ?? 'Board konnte nicht gespeichert werden.');
       }
     } else {
       setBoards((current) => current.map((board) => (board.id === activeBoard.id ? (data as Board) : board)));
+      const cachedBoards = readEssentiaCache<Board[]>(boardsCacheKey(userId)) ?? [];
+      writeEssentiaCache(boardsCacheKey(userId), cachedBoards.map((board) => board.id === activeBoard.id ? data as Board : board));
       setShowBoardSettings(false);
     }
     setSavingBoard(false);
