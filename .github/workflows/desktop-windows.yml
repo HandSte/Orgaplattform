@@ -47,6 +47,28 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build and package local Essentia runtime
+        shell: pwsh
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://btfqvxoaawpgrlstkthn.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:NEXT_PUBLIC_SUPABASE_ANON_KEY)) {
+            throw "GitHub Secret NEXT_PUBLIC_SUPABASE_ANON_KEY fehlt. Der Desktop-Build benötigt den öffentlichen Supabase-Anon-Key."
+          }
+          npm run build
+          $desktopDir = "src-tauri/resources/desktop"
+          New-Item -ItemType Directory -Force -Path "$desktopDir/.next/static" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$desktopDir/public" | Out-Null
+          Copy-Item ".next/standalone/*" $desktopDir -Recurse -Force
+          Copy-Item ".next/static/*" "$desktopDir/.next/static" -Recurse -Force
+          Copy-Item "public/*" "$desktopDir/public" -Recurse -Force
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe "$desktopDir/node.exe" -Force
+
       - name: Generate application icons
         run: npx --yes @tauri-apps/cli@2 icon public/essentia-logo.png --output src-tauri/icons
 
