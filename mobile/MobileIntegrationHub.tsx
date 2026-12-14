@@ -23,9 +23,10 @@ type Props = {
   view?: AppView | null;
   onViewChange?: (view: AppView | null) => void;
   showTabs?: boolean;
+  onBoardDeleted?: (boardId: string) => void;
 };
 
-export default function MobileIntegrationHub({ supabase, userId, selectedBoard, boards, onSelectedBoardChange, onOpenCard, view, onViewChange, showTabs = true }: Props) {
+export default function MobileIntegrationHub({ supabase, userId, selectedBoard, boards, onSelectedBoardChange, onOpenCard, view, onViewChange, showTabs = true, onBoardDeleted }: Props) {
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -67,6 +68,7 @@ export default function MobileIntegrationHub({ supabase, userId, selectedBoard, 
   const myRole = members.find(m => m.user_id === userId)?.role ?? null;
   const canManageTeam = myRole === 'owner' || myRole === 'admin' || (selectedBoard ? boardMap.get(selectedBoard)?.owner_id === userId : false);
   const canEditBoard = selectedBoard ? boardMap.get(selectedBoard)?.owner_id === userId : false;
+  const canDeleteBoard = canEditBoard || myRole === 'admin';
   const calendarItems = useMemo(() => [...boards.filter(b => b.scheduled_date).map(b => ({ id: `board-${b.id}`, title: b.name, date: b.scheduled_date!, boardId: b.id, kind: 'board' as const })), ...calendarEvents.map(e => ({ id: e.id, title: e.title, date: e.starts_at, boardId: e.board_id ?? null, kind: 'event' as const }))].sort((a,b) => new Date(a.date).getTime() - new Date(b.date).getTime()), [boards, calendarEvents]);
   const monthCalendarItems = useMemo(() => calendarItems.filter(item => { const d = new Date(item.kind === 'board' ? item.date + 'T00:00:00' : item.date); return d.getFullYear() === calendarMonth.getFullYear() && d.getMonth() === calendarMonth.getMonth(); }), [calendarItems, calendarMonth]);
 
@@ -139,6 +141,7 @@ export default function MobileIntegrationHub({ supabase, userId, selectedBoard, 
     const { data } = await supabase.from('profiles').select('full_name').eq('id', user.id).maybeSingle();
     setProfileName(data?.full_name ?? '');
     const board = selectedBoard ? boardMap.get(selectedBoard) : boards[0];
+    if (board) { const { data: membership } = await supabase.from('board_members').select('role').eq('board_id', board.id).eq('user_id', userId).maybeSingle(); setMembers(membership ? [{ user_id: userId, role: membership.role as Member['role'] }] : []); }
     setEditingBoardName(board?.name ?? '');
     setEditingBoardDescription(board?.description ?? '');
   }
@@ -232,6 +235,17 @@ export default function MobileIntegrationHub({ supabase, userId, selectedBoard, 
       } },
     ]);
   }
+  async function deleteSelectedBoard() {
+    const board = selectedBoard ? boardMap.get(selectedBoard) : null;
+    if (!board || !canDeleteBoard) return;
+    Alert.alert('Board endgültig löschen', 'Board ' + board.name + ' und alle zugehörigen Listen und Aufgaben wirklich löschen?', [
+      { text: 'Abbrechen', style: 'cancel' },
+      { text: 'Löschen', style: 'destructive', onPress: async () => {
+        const { error } = await supabase.from('boards').delete().eq('id', board.id);
+        if (error) setMessage(error.message); else onBoardDeleted?.(board.id);
+      } },
+    ]);
+  }
   async function saveCalendarEvent() {
     if (!userId || !selectedBoard || !calendarDraftTitle.trim()) return;
     const result = await supabase.from('calendar_events').insert({ title: calendarDraftTitle.trim(), description: null, starts_at: calendarDraftDate, ends_at: null, all_day: true, board_id: selectedBoard, created_by: userId }).select().single();
@@ -284,7 +298,7 @@ export default function MobileIntegrationHub({ supabase, userId, selectedBoard, 
       </View>}
       {view === 'settings' ? <View style={styles.settingsStack}>
         <View style={styles.card}><Text style={styles.sectionEyebrow}>MEIN PROFIL</Text><Text style={styles.sectionTitle}>Persönliche Daten</Text><Text style={styles.fieldLabel}>E-Mail</Text><TextInputShim value={profileEmail} readOnly/><Text style={styles.fieldLabel}>Name</Text><TextInputShim value={profileName} onChangeText={setProfileName} placeholder="Vor- und Nachname"/><Pressable style={styles.primary} onPress={() => void saveProfile()} disabled={profileBusy}><Text style={styles.primaryText}>{profileBusy ? 'Speichern …' : 'Profil speichern'}</Text></Pressable></View>
-        <View style={styles.card}><Text style={styles.sectionEyebrow}>BOARD</Text><Text style={styles.sectionTitle}>Board-Einstellungen</Text><Text style={styles.meta}>Board: {boardLabel}</Text><Text style={styles.fieldLabel}>Name</Text><TextInputShim value={editingBoardName} onChangeText={setEditingBoardName} placeholder="Boardname"/><Text style={styles.fieldLabel}>Beschreibung</Text><TextInputShim value={editingBoardDescription} onChangeText={setEditingBoardDescription} placeholder="Beschreibung"/><Pressable style={styles.primary} onPress={() => void saveBoardSettings()} disabled={!canEditBoard || settingsBusy}><Text style={styles.primaryText}>{settingsBusy ? 'Speichern …' : 'Board speichern'}</Text></Pressable>{!canEditBoard ? <Text style={styles.settingsHint}>Nur der Eigentümer kann Board-Einstellungen ändern.</Text> : null}</View>
+        <View style={styles.card}><Text style={styles.sectionEyebrow}>BOARD</Text><Text style={styles.sectionTitle}>Board-Einstellungen</Text><Text style={styles.meta}>Board: {boardLabel}</Text><Text style={styles.fieldLabel}>Name</Text><TextInputShim value={editingBoardName} onChangeText={setEditingBoardName} placeholder="Boardname"/><Text style={styles.fieldLabel}>Beschreibung</Text><TextInputShim value={editingBoardDescription} onChangeText={setEditingBoardDescription} placeholder="Beschreibung"/><Pressable style={styles.primary} onPress={() => void saveBoardSettings()} disabled={!canEditBoard || settingsBusy}><Text style={styles.primaryText}>{settingsBusy ? 'Speichern …' : 'Board speichern'}</Text></Pressable>{!canEditBoard ? <Text style={styles.settingsHint}>Nur der Eigentümer kann Board-Einstellungen ändern.</Text> : null}{canDeleteBoard ? <View style={styles.deleteZone}><Text style={styles.sectionTitle}>Board löschen</Text><Text style={styles.settingsHint}>Administratoren können auch Boards löschen, die von einer anderen Person erstellt wurden.</Text><Pressable style={styles.dangerButton} onPress={() => void deleteSelectedBoard()}><Text style={styles.dangerText}>Board endgültig löschen</Text></Pressable></View> : null}</View>
       </View> : null}
     </ScrollView>}
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.bottomActions} nestedScrollEnabled>
@@ -315,5 +329,5 @@ const styles = StyleSheet.create({
   headerMain:{flex:1,minWidth:0},title:{fontSize:22,fontWeight:'800'},close:{fontSize:13,fontWeight:'800'},closeButton:{padding:9,borderRadius:10,backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db'},
   meta:{fontSize:12,color:'#6b7280',marginTop:4},boardPicker:{paddingHorizontal:14,paddingVertical:9,gap:8},boardChip:{backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db',borderRadius:999,paddingHorizontal:14,paddingVertical:9},boardChipActive:{backgroundColor:'#111827',borderColor:'#111827'},boardChipText:{fontSize:12},boardChipTextActive:{fontSize:12,color:'#fff',fontWeight:'800'},
   mainScroll:{flex:1},content:{padding:14,paddingBottom:32,gap:10},center:{flex:1,justifyContent:'center',alignItems:'center',padding:24},card:{backgroundColor:'#fff',borderWidth:1,borderColor:'#e5e7eb',borderRadius:14,padding:14},cardTitle:{fontSize:16,fontWeight:'800'},date:{fontSize:13,fontWeight:'800',marginBottom:4},openHint:{fontSize:12,fontWeight:'800',marginTop:10},link:{fontSize:13,fontWeight:'800',marginTop:8},delete:{fontSize:13,fontWeight:'800',color:'#b91c1c',marginTop:10},error:{color:'#b91c1c',padding:12,backgroundColor:'#fee2e2',borderRadius:10},empty:{padding:30,alignItems:'center'},
-  settingsStack:{gap:10},calendarHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},inlineButtons:{flexDirection:'row',gap:8,alignItems:'center',marginTop:8},dangerButton:{backgroundColor:'#fee2e2',borderRadius:10,paddingHorizontal:13,paddingVertical:10},dangerText:{color:'#b91c1c',fontWeight:'800'},sectionEyebrow:{fontSize:10,fontWeight:'900',color:'#64748b',letterSpacing:1},sectionTitle:{fontSize:20,fontWeight:'800',marginTop:4,marginBottom:12},fieldLabel:{fontSize:12,fontWeight:'800',marginTop:6,marginBottom:5},input:{backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db',borderRadius:12,padding:13,fontSize:16,marginBottom:8},primary:{backgroundColor:'#111827',borderRadius:12,padding:14,alignItems:'center',marginTop:8},primaryText:{color:'#fff',fontWeight:'800'},settingsHint:{fontSize:13,color:'#6b7280',lineHeight:19,marginTop:8},detailLabel:{fontSize:12,fontWeight:'900',textTransform:'uppercase',marginBottom:8},detailText:{fontSize:14,lineHeight:21,marginBottom:10},bottomActions:{paddingHorizontal:14,paddingVertical:8,gap:8,borderTopWidth:1,borderTopColor:'#e5e7eb'},secondary:{backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db',borderRadius:10,paddingHorizontal:13,paddingVertical:10},cardOverlay:{position:'absolute',inset:0,backgroundColor:'rgba(15,23,42,.35)',zIndex:20,elevation:20},cardModal:{flex:1,marginTop:18,backgroundColor:'#f8fafc',borderRadius:20,overflow:'hidden'}
+  settingsStack:{gap:10},deleteZone:{marginTop:16,paddingTop:14,borderTopWidth:1,borderTopColor:'#fecaca'},calendarHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:8},inlineButtons:{flexDirection:'row',gap:8,alignItems:'center',marginTop:8},dangerButton:{backgroundColor:'#fee2e2',borderRadius:10,paddingHorizontal:13,paddingVertical:10},dangerText:{color:'#b91c1c',fontWeight:'800'},sectionEyebrow:{fontSize:10,fontWeight:'900',color:'#64748b',letterSpacing:1},sectionTitle:{fontSize:20,fontWeight:'800',marginTop:4,marginBottom:12},fieldLabel:{fontSize:12,fontWeight:'800',marginTop:6,marginBottom:5},input:{backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db',borderRadius:12,padding:13,fontSize:16,marginBottom:8},primary:{backgroundColor:'#111827',borderRadius:12,padding:14,alignItems:'center',marginTop:8},primaryText:{color:'#fff',fontWeight:'800'},settingsHint:{fontSize:13,color:'#6b7280',lineHeight:19,marginTop:8},detailLabel:{fontSize:12,fontWeight:'900',textTransform:'uppercase',marginBottom:8},detailText:{fontSize:14,lineHeight:21,marginBottom:10},bottomActions:{paddingHorizontal:14,paddingVertical:8,gap:8,borderTopWidth:1,borderTopColor:'#e5e7eb'},secondary:{backgroundColor:'#fff',borderWidth:1,borderColor:'#d1d5db',borderRadius:10,paddingHorizontal:13,paddingVertical:10},cardOverlay:{position:'absolute',inset:0,backgroundColor:'rgba(15,23,42,.35)',zIndex:20,elevation:20},cardModal:{flex:1,marginTop:18,backgroundColor:'#f8fafc',borderRadius:20,overflow:'hidden'}
 });
