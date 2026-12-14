@@ -362,7 +362,7 @@ export default function BoardsPage() {
       .select('id,name')
       .neq('id', activeBoard.id);
     if (existingBoardsError) {
-      setNotice(existingBoardsError.message);
+      setDuplicateNameMessage(existingBoardsError.message);
       return;
     }
     const normalizedName = normalizeBoardName(cleanName);
@@ -381,7 +381,7 @@ export default function BoardsPage() {
       if (error?.code === '23505' || error?.message?.includes('Boardname')) {
         setDuplicateNameMessage(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
       } else {
-        setNotice(error?.message ?? 'Board konnte nicht gespeichert werden.');
+        setDuplicateNameMessage(error?.message ?? 'Board konnte nicht gespeichert werden.');
       }
     } else {
       setBoards((current) => current.map((board) => (board.id === activeBoard.id ? (data as Board) : board)));
