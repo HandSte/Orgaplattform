@@ -576,10 +576,15 @@ export default function BoardsPage() {
       writeEssentiaCache(pendingCardsKey(userId), [...queue, pending]);
       const now = new Date().toISOString();
       const localCard: Card = {
-        ...pending,
+        id: pending.id,
+        list_id: listId,
+        title: title.trim(),
         description: null,
+        position,
+        priority: 'normal',
         assignee_id: null,
         due_at: null,
+        created_by: userId,
         created_at: now,
         updated_at: now,
       };
@@ -609,7 +614,7 @@ export default function BoardsPage() {
         const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
         writeEssentiaCache(pendingCardsKey(userId), [...queue, pending]);
         const now = new Date().toISOString();
-        const localCard: Card = { ...pending, description: null, assignee_id: null, due_at: null, created_at: now, updated_at: now };
+        const localCard: Card = { id: pending.id, list_id: listId, title: title.trim(), description: null, position, priority: 'normal', assignee_id: null, due_at: null, created_by: userId, created_at: now, updated_at: now };
         setCards((current) => [...current, localCard]);
         setPendingCardCount(queue.length + 1);
         setNotice('Verbindung unterbrochen. Aufgabe lokal gespeichert und zur Synchronisierung vorgemerkt.');
