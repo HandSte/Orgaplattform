@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import BoardCardChecklist from '@/components/BoardCardChecklist';
 import CardModal from '@/components/CardModal';
 import './boards.css';
@@ -354,7 +355,7 @@ export default function BoardsPage() {
     const client = supabase;
     if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard) return;
     const cleanName = boardNameDraft.trim();
-    const normalizeBoardName = (name: string) => name.normalize('NFKC').replace(/\\s+/g, ' ').toLocaleLowerCase('de-DE');
+    const normalizeBoardName = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('de-DE');
     // Vor dem Speichern frisch aus der Datenbank lesen, damit auch zwischenzeitlich
     // hinzugekommene oder lokal noch nicht geladene Boards berücksichtigt werden.
     const { data: existingBoards, error: existingBoardsError } = await client
@@ -617,15 +618,16 @@ export default function BoardsPage() {
           </div>
         )}
 
-        {duplicateNameMessage && (
-          <div className="board-create-overlay" role="alertdialog" aria-modal="true" aria-labelledby="duplicate-board-title" style={{ position: 'fixed', inset: 0, zIndex: 10000 }}>
+        {duplicateNameMessage && typeof document !== 'undefined' && createPortal(
+          <div className="board-create-overlay" role="alertdialog" aria-modal="true" aria-labelledby="duplicate-board-title" style={{ position: 'fixed', inset: 0, zIndex: 2147483000 }}>
             <div className="board-create-dialog" style={{ maxWidth: 420 }}>
               <header>
-                <div><p className="eyebrow">Hinweis</p><h2 id="duplicate-board-title">Boardname bereits vorhanden</h2><p>{duplicateNameMessage}</p></div>
+                <div><p className="eyebrow">Hinweis</p><h2 id="duplicate-board-title">Speichern nicht möglich</h2><p>{duplicateNameMessage}</p></div>
               </header>
               <footer><button className="primary" autoFocus onClick={() => setDuplicateNameMessage('')}>Verstanden</button></footer>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </section>
     </main>
