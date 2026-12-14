@@ -75,7 +75,7 @@ fn main() {
 
             Ok(())
         })
-        .run(|app_handle, event| {
+        .run(|app_handle: &tauri::AppHandle, event: tauri::RunEvent| {
             if matches!(event, tauri::RunEvent::Exit) {
                 if let Some(server) = app_handle.try_state::<LocalServer>() {
                     if let Ok(mut child) = server.0.lock() {
