@@ -1,0 +1,15 @@
+[package]
+name = "essentia-desktop"
+version = "0.2.0"
+description = "Essentia Desktop for Windows"
+authors = ["Essentia"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
