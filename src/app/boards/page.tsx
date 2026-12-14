@@ -22,11 +22,16 @@ type CachedBoardSnapshot = {
 
 type PendingCardCreate = {
   id: string;
-  list_id: string;
-  title: string;
-  position: number;
-  priority: Card['priority'];
-  created_by: string | null;
+  operation?: 'create' | 'update';
+  list_id?: string;
+  title?: string;
+  description?: string | null;
+  position?: number;
+  priority?: Card['priority'];
+  assignee_id?: string | null;
+  due_at?: string | null;
+  created_by?: string | null;
+  updated_at?: string;
 };
 
 function readEssentiaCache<T>(key: string): T | null {
@@ -237,7 +242,10 @@ export default function BoardsPage() {
       const remaining: PendingCardCreate[] = [];
       for (const item of queue) {
         if (cancelled) return;
-        const { error } = await supabase!.from('cards').upsert(item, { onConflict: 'id' });
+        const { id, operation, ...values } = item;
+        const { error } = operation === 'update'
+          ? await supabase!.from('cards').update(values).eq('id', id)
+          : await supabase!.from('cards').upsert({ id, ...values }, { onConflict: 'id' });
         if (error) {
           remaining.push(item);
           remaining.push(...queue.slice(queue.indexOf(item) + 1));
@@ -423,6 +431,7 @@ export default function BoardsPage() {
     if (!navigator.onLine) {
       const pending: PendingCardCreate = {
         id: crypto.randomUUID(),
+        operation: 'create',
         list_id: listId,
         title: title.trim(),
         position,
@@ -456,6 +465,7 @@ export default function BoardsPage() {
       if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
         const pending: PendingCardCreate = {
           id: crypto.randomUUID(),
+          operation: 'create',
           list_id: listId,
           title: title.trim(),
           position,
