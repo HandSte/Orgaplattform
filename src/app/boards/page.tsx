@@ -20,6 +20,15 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
+type PendingCardCreate = {
+  id: string;
+  list_id: string;
+  title: string;
+  position: number;
+  priority: Card['priority'];
+  created_by: string | null;
+};
+
 function readEssentiaCache<T>(key: string): T | null {
   try {
     const value = window.localStorage.getItem(key);
@@ -40,6 +49,7 @@ function writeEssentiaCache(key: string, value: unknown) {
 const boardsCacheKey = (userId: string) => `essentia.offline.${userId}.boards`;
 const boardSnapshotCacheKey = (userId: string, boardId: string) =>
   `essentia.offline.${userId}.board.${boardId}`;
+const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-card-creates`;
 
 const roleLabels: Record<BoardRole, string> = {
   owner: 'Eigentümer',
@@ -62,6 +72,7 @@ export default function BoardsPage() {
   const [activeRole, setActiveRole] = useState<BoardRole | null>(null);
   const [loading, setLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
+  const [pendingCardCount, setPendingCardCount] = useState(0);
   const [notice, setNotice] = useState('');
   const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
@@ -207,6 +218,45 @@ export default function BoardsPage() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    if (!userId) {
+      setPendingCardCount(0);
+      return;
+    }
+    const queued = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+    setPendingCardCount(queued.length);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase || pendingCardCount === 0) return;
+    let cancelled = false;
+    async function syncPendingCards() {
+      const key = pendingCardsKey(userId!);
+      const queue = readEssentiaCache<PendingCardCreate[]>(key) ?? [];
+      const remaining: PendingCardCreate[] = [];
+      for (const item of queue) {
+        if (cancelled) return;
+        const { error } = await supabase!.from('cards').upsert(item, { onConflict: 'id' });
+        if (error) {
+          remaining.push(item);
+          remaining.push(...queue.slice(queue.indexOf(item) + 1));
+          break;
+        }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      setPendingCardCount(remaining.length);
+      if (remaining.length < queue.length) {
+        setNotice(remaining.length
+          ? 'Ein Teil der offline erstellten Aufgaben wurde synchronisiert. Weitere Aufgaben warten noch auf die Verbindung.'
+          : 'Alle offline erstellten Aufgaben wurden synchronisiert.');
+        if (selectedBoardId) void loadBoard(selectedBoardId);
+      }
+    }
+    void syncPendingCards();
+    return () => { cancelled = true; };
+  }, [isOnline, userId, pendingCardCount, selectedBoardId]);
 
   useEffect(() => {
     void loadBoards();
@@ -365,18 +415,66 @@ export default function BoardsPage() {
 
   async function addCard(listId: string) {
     const client = supabase;
-    if (!client || !activeBoard || !canEdit) return;
+    if (!client || !activeBoard || !canEdit || !userId) return;
     const title = window.prompt('Neue Aufgabe', 'Neue Aufgabe');
     if (!title?.trim()) return;
     const listCards = cards.filter((card) => card.list_id === listId);
     const position = listCards.length ? Math.max(...listCards.map((card) => Number(card.position))) + 1 : 0;
+    if (!navigator.onLine) {
+      const pending: PendingCardCreate = {
+        id: crypto.randomUUID(),
+        list_id: listId,
+        title: title.trim(),
+        position,
+        priority: 'normal',
+        created_by: userId,
+      };
+      const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+      writeEssentiaCache(pendingCardsKey(userId), [...queue, pending]);
+      const now = new Date().toISOString();
+      const localCard: Card = {
+        ...pending,
+        description: null,
+        assignee_id: null,
+        due_at: null,
+        created_at: now,
+        updated_at: now,
+      };
+      setCards((current) => [...current, localCard]);
+      const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
+      if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, cards: [...cached.cards, localCard] });
+      setPendingCardCount(queue.length + 1);
+      setNotice('Aufgabe offline gespeichert. Sie wird automatisch synchronisiert, sobald die Verbindung wieder besteht.');
+      return;
+    }
     const { data, error } = await client
       .from('cards')
       .insert({ list_id: listId, title: title.trim(), position, priority: 'normal', created_by: userId })
       .select()
       .single();
-    if (error) setNotice(error.message);
-    else if (data) setCards((current) => [...current, data as Card]);
+    if (error) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
+        const pending: PendingCardCreate = {
+          id: crypto.randomUUID(),
+          list_id: listId,
+          title: title.trim(),
+          position,
+          priority: 'normal',
+          created_by: userId,
+        };
+        const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+        writeEssentiaCache(pendingCardsKey(userId), [...queue, pending]);
+        const now = new Date().toISOString();
+        const localCard: Card = { ...pending, description: null, assignee_id: null, due_at: null, created_at: now, updated_at: now };
+        setCards((current) => [...current, localCard]);
+        setPendingCardCount(queue.length + 1);
+        setNotice('Verbindung unterbrochen. Aufgabe lokal gespeichert und zur Synchronisierung vorgemerkt.');
+      } else {
+        setNotice(error.message);
+      }
+    } else if (data) {
+      setCards((current) => [...current, data as Card]);
+    }
   }
 
   async function moveCard(cardId: string, targetListId: string, beforeCardId: string | null = null) {
@@ -529,7 +627,8 @@ export default function BoardsPage() {
           </div>
         </header>
 
-        {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Essentia zeigt gespeicherte Board-Daten an; Offline-Änderungen werden noch nicht unterstützt.</div>}
+        {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Gespeicherte Boards bleiben verfügbar. Neue Aufgaben können offline angelegt werden.</div>}
+        {pendingCardCount > 0 && <div className="notice" role="status">{pendingCardCount} Aufgabe(n) warten auf Synchronisierung.</div>}
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')} aria-label="Hinweis schließen">×</button></div>}
 
         <section className="board-strip-section">
