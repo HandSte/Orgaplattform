@@ -49,7 +49,7 @@ export default function GlobalNavigation() {
       void supabase?.realtime.disconnect();
       window.dispatchEvent(new Event('offline'));
     } else {
-      try { delete (navigator as Navigator & { onLine?: boolean }).onLine; } catch {}
+      try { Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); } catch {}
       void supabase?.realtime.connect();
       window.dispatchEvent(new Event('online'));
     }
