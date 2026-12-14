@@ -20,6 +20,7 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
+type PendingListChange = { operation: 'create' | 'update'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
@@ -59,6 +60,7 @@ const boardsCacheKey = (userId: string) => `essentia.offline.${userId}.boards`;
 const boardSnapshotCacheKey = (userId: string, boardId: string) =>
   `essentia.offline.${userId}.board.${boardId}`;
 const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-card-creates`;
+const pendingListsKey = (userId: string) => `essentia.offline.${userId}.pending-lists`;
 
 function applyPendingCardChanges(cards: Card[], userId: string): Card[] {
   const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
@@ -284,6 +286,34 @@ export default function BoardsPage() {
     const queued = readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? [];
     setPendingCommentCount(queued.length);
   }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase) return;
+    let cancelled = false;
+    const syncLists = async () => {
+      const key = pendingListsKey(userId);
+      const queue = readEssentiaCache<PendingListChange[]>(key) ?? [];
+      if (!queue.length) return;
+      const remaining: PendingListChange[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const item = queue[index];
+        const { operation, ...values } = item;
+        const result = operation === 'create'
+          ? await supabase!.from('lists').upsert(values, { onConflict: 'id' })
+          : await supabase!.from('lists').update({ name: item.name, updated_at: item.updated_at }).eq('id', item.id);
+        if (result.error) { remaining.push(...queue.slice(index)); break; }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      if (remaining.length < queue.length) {
+        setNotice(remaining.length ? 'Ein Teil der Listenänderungen wurde synchronisiert.' : 'Alle Listenänderungen wurden synchronisiert.');
+        if (selectedBoardId) void loadBoard(selectedBoardId);
+      }
+    };
+    void syncLists();
+    return () => { cancelled = true; };
+  }, [isOnline, userId, selectedBoardId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase || pendingCommentCount === 0) return;
@@ -519,27 +549,62 @@ export default function BoardsPage() {
 
   async function addList() {
     const client = supabase;
-    if (!client || !activeBoard || !canEdit) return;
+    if (!client || !activeBoard || !canEdit || !userId) return;
     const name = window.prompt('Name der Liste', 'Neue Liste');
     if (!name?.trim()) return;
     const position = activeLists.length ? Math.max(...activeLists.map((list) => Number(list.position))) + 1 : 0;
+    if (!navigator.onLine) {
+      const now = new Date().toISOString();
+      const localList: List = { id: crypto.randomUUID(), board_id: activeBoard.id, name: name.trim(), position, created_at: now, updated_at: now };
+      const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+      writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'create', ...localList }]);
+      setLists((current) => [...current, localList]);
+      const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
+      if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, lists: [...cached.lists, localList] });
+      setNotice('Liste offline gespeichert. Sie wird bei bestehender Verbindung synchronisiert.');
+      return;
+    }
     const { data, error } = await client
       .from('lists')
       .insert({ board_id: activeBoard.id, name: name.trim(), position })
       .select()
       .single();
-    if (error) setNotice(error.message);
-    else if (data) setLists((current) => [...current, data as List]);
+    if (error) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
+        const now = new Date().toISOString();
+        const localList: List = { id: crypto.randomUUID(), board_id: activeBoard.id, name: name.trim(), position, created_at: now, updated_at: now };
+        const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+        writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'create', ...localList }]);
+        setLists((current) => [...current, localList]);
+        setNotice('Verbindung unterbrochen. Liste lokal gespeichert und zur Synchronisierung vorgemerkt.');
+      } else setNotice(error.message);
+    } else if (data) setLists((current) => [...current, data as List]);
   }
 
   async function renameList(list: List) {
     const client = supabase;
-    if (!client || !canManageBoard) return;
+    if (!client || !canManageBoard || !userId) return;
     const name = window.prompt('Name der Liste', list.name);
     if (!name?.trim() || name.trim() === list.name) return;
+    const updatedAt = new Date().toISOString();
+    if (!navigator.onLine) {
+      const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+      writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+      setLists((current) => current.map((item) => (item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item)));
+      const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, list.board_id));
+      if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, list.board_id), { ...cached, lists: cached.lists.map((item) => item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item) });
+      setNotice('Listenname offline geändert. Die Änderung wird automatisch synchronisiert.');
+      return;
+    }
     const { error } = await client.from('lists').update({ name: name.trim() }).eq('id', list.id);
-    if (error) setNotice(error.message);
-    else setLists((current) => current.map((item) => (item.id === list.id ? { ...item, name: name.trim() } : item)));
+    if (error) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
+        const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+        writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+        setLists((current) => current.map((item) => item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item));
+        setNotice('Verbindung unterbrochen. Listenname lokal geändert und vorgemerkt.');
+      } else setNotice(error.message);
+    } else setLists((current) => current.map((item) => (item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item)));
   }
 
   async function deleteList(list: List) {
