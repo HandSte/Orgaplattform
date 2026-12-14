@@ -364,7 +364,7 @@ export default function BoardsPage() {
 
   async function deleteBoard() {
     const client = supabase;
-    if (!client || !activeBoard || activeBoard.owner_id !== userId) return;
+    if (!client || !activeBoard || !['owner', 'admin'].includes(activeRole ?? '')) return;
     if (!window.confirm(`Board „${activeBoard.name}“ wirklich löschen? Alle Listen und Aufgaben dieses Boards werden entfernt.`)) return;
     const boardId = activeBoard.id;
     const { error } = await client.from('boards').delete().eq('id', boardId);
@@ -550,7 +550,7 @@ export default function BoardsPage() {
                 <label>Beschreibung<textarea value={boardDescriptionDraft} onChange={(event) => setBoardDescriptionDraft(event.target.value)} rows={4} /></label>
               </div>
               <footer>
-                <button className="danger" onClick={() => void deleteBoard()} disabled={activeBoard.owner_id !== userId}>Board löschen</button>
+                <button className="danger" onClick={() => void deleteBoard()} disabled={!canManageBoard}>Board löschen</button>
                 <div className="top-actions"><button className="ghost" onClick={() => setShowBoardSettings(false)}>Abbrechen</button><button className="primary" onClick={() => void saveBoardSettings()} disabled={savingBoard || !boardNameDraft.trim()}>{savingBoard ? 'Speichern …' : 'Speichern'}</button></div>
               </footer>
             </div>
