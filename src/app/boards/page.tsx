@@ -13,6 +13,34 @@ type Profile = { id: string; full_name: string | null; avatar_url: string | null
 type TeamOption = Profile & { currentRole?: BoardRole };
 type BoardMemberRow = { user_id: string; role: BoardRole };
 
+type CachedBoardSnapshot = {
+  lists: List[];
+  cards: Card[];
+  profiles: Profile[];
+  role: BoardRole | null;
+};
+
+function readEssentiaCache<T>(key: string): T | null {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value ? (JSON.parse(value) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeEssentiaCache(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage can be disabled or full; online use must continue unaffected.
+  }
+}
+
+const boardsCacheKey = (userId: string) => `essentia.offline.${userId}.boards`;
+const boardSnapshotCacheKey = (userId: string, boardId: string) =>
+  `essentia.offline.${userId}.board.${boardId}`;
+
 const roleLabels: Record<BoardRole, string> = {
   owner: 'Eigentümer',
   admin: 'Administrator',
@@ -33,6 +61,7 @@ export default function BoardsPage() {
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [activeRole, setActiveRole] = useState<BoardRole | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isOnline, setIsOnline] = useState(true);
   const [notice, setNotice] = useState('');
   const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
@@ -75,17 +104,24 @@ export default function BoardsPage() {
       return;
     }
     const { data, error } = await client.from('boards').select('*').order('updated_at', { ascending: false });
-    if (error) setNotice(error.message);
-    const nextBoards = (data ?? []) as Board[];
-    setBoards(nextBoards);
+    let nextBoards = (data ?? null) as Board[] | null;
+    if (!error && data) {
+      writeEssentiaCache(boardsCacheKey(user.id), nextBoards);
+    } else {
+      nextBoards = readEssentiaCache<Board[]>(boardsCacheKey(user.id));
+      if (nextBoards) setNotice('Offline-Modus: Es werden die zuletzt synchronisierten Boards angezeigt.');
+      else setNotice(error?.message ?? 'Boards konnten nicht geladen werden.');
+    }
+    const visibleBoards = nextBoards ?? [];
+    setBoards(visibleBoards);
     const requestedBoard = new URLSearchParams(window.location.search).get('board');
     let storedBoard: string | null = null;
     try { storedBoard = window.localStorage.getItem(`essentia.activeBoard.${user.id}`); } catch {}
-    const restoredBoard = requestedBoard && nextBoards.some((board) => board.id === requestedBoard)
+    const restoredBoard = requestedBoard && visibleBoards.some((board) => board.id === requestedBoard)
       ? requestedBoard
-      : storedBoard && nextBoards.some((board) => board.id === storedBoard)
+      : storedBoard && visibleBoards.some((board) => board.id === storedBoard)
         ? storedBoard
-        : nextBoards[0]?.id ?? null;
+        : visibleBoards[0]?.id ?? null;
     setSelectedBoardId(restoredBoard);
     if (restoredBoard && requestedBoard !== restoredBoard) {
       const url = new URL(window.location.href);
@@ -102,13 +138,32 @@ export default function BoardsPage() {
       client.rpc('get_board_snapshot', { p_board_id: boardId }),
       client.from('board_members').select('user_id,role').eq('board_id', boardId).eq('user_id', userId).maybeSingle(),
     ]);
-    if (snapshotError) setNotice(snapshotError.message);
-    if (memberError) setNotice(memberError.message);
+    const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, boardId));
+    if (snapshotError) {
+      if (!cached) {
+        setNotice(snapshotError.message);
+        return;
+      }
+      setNotice('Offline-Modus: Dieses Board zeigt den zuletzt synchronisierten Stand. Änderungen sind derzeit noch nicht offline speicherbar.');
+      setLists(cached.lists);
+      setCards(cached.cards);
+      setProfiles(cached.profiles);
+      setActiveRole(cached.role);
+      return;
+    }
+    if (memberError && !cached) setNotice(memberError.message);
     const snapshot = snapshotData as { lists?: List[]; cards?: Card[]; profiles?: Profile[] } | null;
-    setLists(snapshot?.lists ?? []);
-    setCards(snapshot?.cards ?? []);
-    setProfiles(snapshot?.profiles ?? []);
-    setActiveRole((memberData as BoardMemberRow | null)?.role ?? null);
+    const nextSnapshot: CachedBoardSnapshot = {
+      lists: snapshot?.lists ?? [],
+      cards: snapshot?.cards ?? [],
+      profiles: snapshot?.profiles ?? [],
+      role: (memberData as BoardMemberRow | null)?.role ?? cached?.role ?? null,
+    };
+    writeEssentiaCache(boardSnapshotCacheKey(userId, boardId), nextSnapshot);
+    setLists(nextSnapshot.lists);
+    setCards(nextSnapshot.cards);
+    setProfiles(nextSnapshot.profiles);
+    setActiveRole(nextSnapshot.role);
   }
 
   async function loadTeamOptions() {
@@ -140,6 +195,18 @@ export default function BoardsPage() {
     }
     setTeamOptions((profileRows ?? []).map((profile) => ({ ...(profile as Profile), currentRole: roleMap.get(profile.id) })));
   }
+
+  useEffect(() => {
+    setIsOnline(navigator.onLine);
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   useEffect(() => {
     void loadBoards();
@@ -462,6 +529,7 @@ export default function BoardsPage() {
           </div>
         </header>
 
+        {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Essentia zeigt gespeicherte Board-Daten an; Offline-Änderungen werden noch nicht unterstützt.</div>}
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')} aria-label="Hinweis schließen">×</button></div>}
 
         <section className="board-strip-section">
