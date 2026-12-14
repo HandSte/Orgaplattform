@@ -20,6 +20,7 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
+type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
 type PendingCardCreate = {
@@ -109,6 +110,7 @@ export default function BoardsPage() {
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCardCount, setPendingCardCount] = useState(0);
   const [pendingChecklistCount, setPendingChecklistCount] = useState(0);
+  const [pendingCommentCount, setPendingCommentCount] = useState(0);
   const [notice, setNotice] = useState('');
   const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
@@ -273,6 +275,41 @@ export default function BoardsPage() {
     const queued = readEssentiaCache<PendingChecklistAction[]>(key) ?? [];
     setPendingChecklistCount(queued.length);
   }, [userId]);
+
+  useEffect(() => {
+    if (!userId) {
+      setPendingCommentCount(0);
+      return;
+    }
+    const queued = readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? [];
+    setPendingCommentCount(queued.length);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase || pendingCommentCount === 0) return;
+    let cancelled = false;
+    const syncComments = async () => {
+      const key = `essentia.offline.${userId}.pending-comments`;
+      const queue = readEssentiaCache<PendingComment[]>(key) ?? [];
+      const remaining: PendingComment[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const { error } = await supabase!.from('card_comments').upsert(queue[index], { onConflict: 'id' });
+        if (error) {
+          remaining.push(...queue.slice(index));
+          break;
+        }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      setPendingCommentCount(remaining.length);
+      if (remaining.length < queue.length) setNotice(remaining.length
+        ? 'Ein Teil der Kommentare wurde synchronisiert. Weitere Kommentare warten noch.'
+        : 'Alle Kommentare wurden synchronisiert.');
+    };
+    void syncComments();
+    return () => { cancelled = true; };
+  }, [isOnline, userId, pendingCommentCount]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
@@ -737,6 +774,7 @@ export default function BoardsPage() {
         {!isOnline && <div className="notice" role="status">Keine Internetverbindung. Gespeicherte Boards bleiben verfügbar. Neue Aufgaben können offline angelegt werden.</div>}
         {pendingCardCount > 0 && <div className="notice" role="status">{pendingCardCount} Aufgabe(n) warten auf Synchronisierung.</div>}
         {pendingChecklistCount > 0 && <div className="notice" role="status">{pendingChecklistCount} Checklistenänderung(en) warten auf Synchronisierung.</div>}
+        {pendingCommentCount > 0 && <div className="notice" role="status">{pendingCommentCount} Kommentar(e) warten auf Synchronisierung.</div>}
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')} aria-label="Hinweis schließen">×</button></div>}
 
         <section className="board-strip-section">
