@@ -721,9 +721,31 @@ export default function BoardsPage() {
     const ordered = [...targetCards];
     const insertAt = beforeIndex >= 0 ? beforeIndex : ordered.length;
     ordered.splice(insertAt, 0, card);
-    const optimistic = ordered.map((item, index) => ({ ...item, list_id: targetListId, position: index }));
-    const affectedIds = new Set([cardId, ...targetCards.map((item) => item.id)]);
-    setCards((current) => current.map((item) => (affectedIds.has(item.id) ? optimistic.find((next) => next.id === item.id) ?? item : item)));
+    const targetUpdates = ordered.map((item, index) => ({ ...item, list_id: targetListId, position: index }));
+    const sourceUpdates = card.list_id === targetListId ? [] : cards
+      .filter((item) => item.list_id === card.list_id && item.id !== cardId)
+      .sort((a, b) => Number(a.position) - Number(b.position))
+      .map((item, index) => ({ ...item, position: index }));
+    const changedById = new Map([...sourceUpdates, ...targetUpdates].map((item) => [item.id, item]));
+    const optimisticCards = cards.map((item) => changedById.get(item.id) ?? item);
+    if (!navigator.onLine) {
+      const now = new Date().toISOString();
+      const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId ?? '')) ?? [];
+      const updates = [...changedById.values()].map((item) => ({
+        id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, updated_at: now,
+      }));
+      writeEssentiaCache(pendingCardsKey(userId ?? ''), [...queue, ...updates]);
+      setCards(optimisticCards);
+      setPendingCardCount(queue.length + updates.length);
+      if (userId && activeBoard) {
+        const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
+        if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, cards: cached.cards.map((item) => changedById.get(item.id) ?? item) });
+      }
+      setNotice('Aufgabe offline verschoben. Die Reihenfolge wird automatisch synchronisiert.');
+      return;
+    }
+    const affectedIds = new Set(changedById.keys());
+    setCards(optimisticCards);
     const { data, error } = await client.rpc('move_card', {
       p_card_id: cardId,
       p_target_list_id: targetListId,
