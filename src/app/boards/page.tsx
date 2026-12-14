@@ -353,9 +353,21 @@ export default function BoardsPage() {
   async function saveBoardSettings() {
     const client = supabase;
     if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard) return;
-    const normalizedName = boardNameDraft.trim().toLocaleLowerCase('de-DE');
-    if (boards.some((board) => board.id !== activeBoard.id && board.name.trim().toLocaleLowerCase('de-DE') === normalizedName)) {
-      setDuplicateNameMessage(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
+    const cleanName = boardNameDraft.trim();
+    const normalizeBoardName = (name: string) => name.normalize('NFKC').replace(/\\s+/g, ' ').toLocaleLowerCase('de-DE');
+    // Vor dem Speichern frisch aus der Datenbank lesen, damit auch zwischenzeitlich
+    // hinzugekommene oder lokal noch nicht geladene Boards berücksichtigt werden.
+    const { data: existingBoards, error: existingBoardsError } = await client
+      .from('boards')
+      .select('id,name')
+      .neq('id', activeBoard.id);
+    if (existingBoardsError) {
+      setNotice(existingBoardsError.message);
+      return;
+    }
+    const normalizedName = normalizeBoardName(cleanName);
+    if ((existingBoards ?? []).some((board) => normalizeBoardName(board.name) === normalizedName)) {
+      setDuplicateNameMessage(`Der Boardname „${cleanName}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
       return;
     }
     setSavingBoard(true);
