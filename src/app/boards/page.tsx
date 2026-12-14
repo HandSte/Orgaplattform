@@ -777,8 +777,23 @@ export default function BoardsPage() {
       p_before_card_id: beforeCardId,
     });
     if (error || !data) {
-      setCards(previousCards);
-      setNotice(error?.message ?? 'Aufgabe konnte nicht verschoben werden.');
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error?.message ?? '')) {
+        const now = new Date().toISOString();
+        const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+        const updates = [...changedById.values()].map((item) => ({
+          id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, updated_at: now,
+        }));
+        writeEssentiaCache(pendingCardsKey(userId), [...queue, ...updates]);
+        setPendingCardCount(queue.length + updates.length);
+        if (activeBoard) {
+          const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
+          if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, cards: cached.cards.map((item) => changedById.get(item.id) ?? item) });
+        }
+        setNotice('Verbindung unterbrochen. Aufgabenverschiebung lokal gespeichert und zur Synchronisierung vorgemerkt.');
+      } else {
+        setCards(previousCards);
+        setNotice(error?.message ?? 'Aufgabe konnte nicht verschoben werden.');
+      }
       return;
     }
     setCards((current) => current.map((item) => (item.id === cardId ? (data as Card) : item)));
