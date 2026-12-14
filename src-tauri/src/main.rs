@@ -33,18 +33,19 @@ fn log_message(path: &PathBuf, message: &str) {
 
 fn main() {
     let diagnostic_log = log_path();
-    log_message(&diagnostic_log, "\n--- Essentia Desktop Start ---");
+    log_message(&setup_log, "\n--- Essentia Desktop Start ---");
+    let setup_log = diagnostic_log.clone();
 
     tauri::Builder::default()
-        .setup(|app| {
-            log_message(&diagnostic_log, "Tauri setup gestartet.");
+        .setup(move |app| {
+            log_message(&setup_log, "Tauri setup gestartet.");
             let resource_dir = app.path().resource_dir()?;
-            log_message(&diagnostic_log, &format!("Resource-Verzeichnis: {}", resource_dir.display()));
+            log_message(&setup_log, &format!("Resource-Verzeichnis: {}", resource_dir.display()));
 
             let desktop_dir = resource_dir.join("resources").join("desktop");
             let node_exe = desktop_dir.join("node.exe");
             let server_js = desktop_dir.join("server.js");
-            log_message(&diagnostic_log, &format!("Desktop-Runtime: {}", desktop_dir.display()));
+            log_message(&setup_log, &format!("Desktop-Runtime: {}", desktop_dir.display()));
 
             if !node_exe.exists() || !server_js.exists() {
                 let message = format!(
@@ -52,13 +53,13 @@ fn main() {
                     node_exe.exists(),
                     server_js.exists()
                 );
-                log_message(&diagnostic_log, &message);
+                log_message(&setup_log, &message);
                 return Err(std::io::Error::new(std::io::ErrorKind::NotFound, message).into());
             }
 
-            let stdout_log = OpenOptions::new().create(true).append(true).open(&diagnostic_log)?;
+            let stdout_log = OpenOptions::new().create(true).append(true).open(&setup_log)?;
             let stderr_log = stdout_log.try_clone()?;
-            log_message(&diagnostic_log, "Starte lokalen Next.js-Server auf 127.0.0.1:3210.");
+            log_message(&setup_log, "Starte lokalen Next.js-Server auf 127.0.0.1:3210.");
 
             let mut child = Command::new(&node_exe)
                 .arg(&server_js)
@@ -78,7 +79,7 @@ fn main() {
                 }
                 if let Some(status) = child.try_wait()? {
                     let message = format!("Lokaler Essentia-Server wurde vorzeitig beendet: {status}");
-                    log_message(&diagnostic_log, &message);
+                    log_message(&setup_log, &message);
                     return Err(std::io::Error::new(std::io::ErrorKind::Other, message).into());
                 }
                 thread::sleep(Duration::from_millis(200));
@@ -87,18 +88,18 @@ fn main() {
             if !ready {
                 let _ = child.kill();
                 let message = "Zeitüberschreitung: lokaler Essentia-Server antwortet nicht auf Port 3210.";
-                log_message(&diagnostic_log, message);
+                log_message(&setup_log, message);
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, message).into());
             }
 
-            log_message(&diagnostic_log, "Lokaler Server ist erreichbar.");
+            log_message(&setup_log, "Lokaler Server ist erreichbar.");
             app.manage(LocalServer(Mutex::new(child)));
 
             let window = app.get_webview_window("main").ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "Essentia-Hauptfenster wurde nicht gefunden.")
             })?;
             window.eval("window.location.replace('http://127.0.0.1:3210/boards')")?;
-            log_message(&diagnostic_log, "Essentia-Fenster auf /boards umgeleitet.");
+            log_message(&setup_log, "Essentia-Fenster auf /boards umgeleitet.");
 
             Ok(())
         })
