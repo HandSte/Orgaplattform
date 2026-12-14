@@ -220,6 +220,11 @@ export default function BoardsPage() {
   async function createBoard() {
     const client = supabase;
     if (!client || !userId || !newBoardName.trim() || creating) return;
+    const normalizedName = newBoardName.trim().toLocaleLowerCase('de-DE');
+    if (boards.some((board) => board.name.trim().toLocaleLowerCase('de-DE') === normalizedName)) {
+      setNotice(`Du hast bereits ein Board mit dem Namen „${newBoardName.trim()}“. Bitte wähle einen anderen Namen.`);
+      return;
+    }
     setCreating(true);
     setNotice('');
     const { data: board, error } = await client
@@ -347,6 +352,11 @@ export default function BoardsPage() {
   async function saveBoardSettings() {
     const client = supabase;
     if (!client || !activeBoard || !canManageBoard || !boardNameDraft.trim() || savingBoard) return;
+    const normalizedName = boardNameDraft.trim().toLocaleLowerCase('de-DE');
+    if (boards.some((board) => board.id !== activeBoard.id && board.name.trim().toLocaleLowerCase('de-DE') === normalizedName)) {
+      setNotice(`Du hast bereits ein anderes Board mit dem Namen „${boardNameDraft.trim()}“. Bitte wähle einen anderen Namen.`);
+      return;
+    }
     setSavingBoard(true);
     const { data, error } = await client
       .from('boards')
