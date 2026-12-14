@@ -708,7 +708,7 @@ export default function BoardsPage() {
 
   async function moveCard(cardId: string, targetListId: string, beforeCardId: string | null = null) {
     const client = supabase;
-    if (!client || !canEdit || !cardId) return;
+    if (!client || !canEdit || !cardId || !userId) return;
     const card = cards.find((item) => item.id === cardId);
     if (!card) return;
     setDraggingCardId(null);
@@ -730,21 +730,20 @@ export default function BoardsPage() {
     const optimisticCards = cards.map((item) => changedById.get(item.id) ?? item);
     if (!navigator.onLine) {
       const now = new Date().toISOString();
-      const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId ?? '')) ?? [];
+      const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
       const updates = [...changedById.values()].map((item) => ({
         id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, updated_at: now,
       }));
-      writeEssentiaCache(pendingCardsKey(userId ?? ''), [...queue, ...updates]);
+      writeEssentiaCache(pendingCardsKey(userId), [...queue, ...updates]);
       setCards(optimisticCards);
       setPendingCardCount(queue.length + updates.length);
-      if (userId && activeBoard) {
+      if (activeBoard) {
         const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, activeBoard.id));
         if (cached) writeEssentiaCache(boardSnapshotCacheKey(userId, activeBoard.id), { ...cached, cards: cached.cards.map((item) => changedById.get(item.id) ?? item) });
       }
       setNotice('Aufgabe offline verschoben. Die Reihenfolge wird automatisch synchronisiert.');
       return;
     }
-    const affectedIds = new Set(changedById.keys());
     setCards(optimisticCards);
     const { data, error } = await client.rpc('move_card', {
       p_card_id: cardId,
