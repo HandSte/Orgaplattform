@@ -21,6 +21,12 @@ type CachedBoardSnapshot = {
 };
 
 type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string };
+type PendingBoardCreate = {
+  board: Board;
+  members: Array<{ board_id: string; user_id: string; role: BoardRole }>;
+  lists: List[];
+};
+
 type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
@@ -63,6 +69,7 @@ const boardSnapshotCacheKey = (userId: string, boardId: string) =>
 const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-card-creates`;
 const pendingListsKey = (userId: string) => `essentia.offline.${userId}.pending-lists`;
 const pendingBoardsKey = (userId: string) => `essentia.offline.${userId}.pending-board-updates`;
+const pendingBoardCreatesKey = (userId: string) => `essentia.offline.${userId}.pending-board-creates`;
 
 function applyPendingCardChanges(cards: Card[], userId: string): Card[] {
   const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
@@ -298,6 +305,36 @@ export default function BoardsPage() {
     const queued = readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? [];
     setPendingCommentCount(queued.length);
   }, [userId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase) return;
+    let cancelled = false;
+    const syncBoardCreates = async () => {
+      const key = pendingBoardCreatesKey(userId);
+      const queue = readEssentiaCache<PendingBoardCreate[]>(key) ?? [];
+      if (!queue.length) return;
+      const remaining: PendingBoardCreate[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const item = queue[index];
+        const boardResult = await supabase!.from('boards').upsert(item.board, { onConflict: 'id' });
+        if (boardResult.error) { remaining.push(...queue.slice(index)); break; }
+        const memberResult = await supabase!.from('board_members').upsert(item.members, { onConflict: 'board_id,user_id' });
+        if (memberResult.error) { remaining.push(...queue.slice(index)); break; }
+        const listResult = await supabase!.from('lists').upsert(item.lists, { onConflict: 'id' });
+        if (listResult.error) { remaining.push(...queue.slice(index)); break; }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      if (remaining.length < queue.length) {
+        setNotice(remaining.length ? 'Ein Teil der offline erstellten Boards wurde synchronisiert.' : 'Offline erstellte Boards wurden synchronisiert.');
+        void loadBoards();
+        if (selectedBoardId) void loadBoard(selectedBoardId);
+      }
+    };
+    void syncBoardCreates();
+    return () => { cancelled = true; };
+  }, [isOnline, userId, selectedBoardId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
@@ -557,31 +594,74 @@ export default function BoardsPage() {
     }
     setCreating(true);
     setNotice('');
-    const { data: board, error } = await client
+    const now = new Date().toISOString();
+    const boardId = crypto.randomUUID();
+    const board: Board = {
+      id: boardId,
+      name: newBoardName.trim(),
+      description: newBoardDescription.trim() || null,
+      owner_id: userId,
+      created_at: now,
+      updated_at: now,
+      scheduled_date: null,
+    };
+    const members = [
+      { board_id: boardId, user_id: userId, role: 'owner' as BoardRole },
+      ...Object.entries(selectedMembers)
+        .filter(([id]) => id !== userId)
+        .map(([id, role]) => ({ board_id: boardId, user_id: id, role })),
+    ];
+    const lists: List[] = ['Ideen', 'In Arbeit', 'Erledigt'].map((name, position) => ({
+      id: crypto.randomUUID(), board_id: boardId, name, position, created_at: now, updated_at: now,
+    }));
+
+    if (!navigator.onLine) {
+      const key = pendingBoardCreatesKey(userId);
+      const queue = readEssentiaCache<PendingBoardCreate[]>(key) ?? [];
+      writeEssentiaCache(key, [...queue, { board, members, lists }]);
+      const nextBoards = [board, ...boards];
+      setBoards(nextBoards);
+      writeEssentiaCache(boardsCacheKey(userId), nextBoards);
+      writeEssentiaCache(boardSnapshotCacheKey(userId, boardId), { lists, cards: [], profiles: [], role: 'owner' as BoardRole });
+      setSelectedBoardId(boardId);
+      setShowCreate(false);
+      setCreating(false);
+      setNotice('Board offline erstellt. Es wird automatisch mit Supabase synchronisiert, sobald die Verbindung zurückkehrt.');
+      return;
+    }
+
+    const { data: createdBoard, error } = await client
       .from('boards')
-      .insert({ name: newBoardName.trim(), description: newBoardDescription.trim() || null, owner_id: userId })
+      .insert({ name: board.name, description: board.description, owner_id: userId })
       .select()
       .single();
-    if (error || !board) {
-      setNotice(error?.message ?? 'Board konnte nicht erstellt werden.');
+    if (error || !createdBoard) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error?.message ?? '')) {
+        const key = pendingBoardCreatesKey(userId);
+        const queue = readEssentiaCache<PendingBoardCreate[]>(key) ?? [];
+        writeEssentiaCache(key, [...queue, { board, members, lists }]);
+        const nextBoards = [board, ...boards];
+        setBoards(nextBoards);
+        writeEssentiaCache(boardsCacheKey(userId), nextBoards);
+        writeEssentiaCache(boardSnapshotCacheKey(userId, boardId), { lists, cards: [], profiles: [], role: 'owner' as BoardRole });
+        setSelectedBoardId(boardId);
+        setShowCreate(false);
+        setNotice('Verbindung unterbrochen. Board lokal erstellt und zur Synchronisierung vorgemerkt.');
+      } else {
+        setNotice(error?.message ?? 'Board konnte nicht erstellt werden.');
+      }
       setCreating(false);
       return;
     }
-    const memberRows = [
-      { board_id: board.id, user_id: userId, role: 'owner' as BoardRole },
-      ...Object.entries(selectedMembers)
-        .filter(([id]) => id !== userId)
-        .map(([id, role]) => ({ board_id: board.id, user_id: id, role })),
-    ];
-    const { error: memberError } = await client.from('board_members').insert(memberRows);
-    if (memberError) setNotice(`Board erstellt, aber Mitglieder konnten nicht vollständig hinzugefügt werden: ${memberError.message}`);
+    const memberResult = await client.from('board_members').insert(members.map((member) => ({ ...member, board_id: createdBoard.id })));
+    if (memberResult.error) setNotice(`Board erstellt, aber Mitglieder konnten nicht vollständig hinzugefügt werden: ${memberResult.error.message}`);
     const defaultLists = ['Ideen', 'In Arbeit', 'Erledigt'];
     const { error: listError } = await client
       .from('lists')
-      .insert(defaultLists.map((name, position) => ({ board_id: board.id, name, position })));
+      .insert(defaultLists.map((name, position) => ({ board_id: createdBoard.id, name, position })));
     if (listError) setNotice(`Board erstellt, aber Standardlisten konnten nicht angelegt werden: ${listError.message}`);
     await loadBoards();
-    setSelectedBoardId(board.id);
+    setSelectedBoardId(createdBoard.id);
     setShowCreate(false);
     setCreating(false);
   }
