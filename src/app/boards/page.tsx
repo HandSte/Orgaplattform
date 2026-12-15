@@ -1039,6 +1039,7 @@ export default function BoardsPage() {
     const listIds = new Set(boardLists.map((list) => list.id));
     const boardCards = cards.filter((card) => listIds.has(card.list_id));
     const cardIds = new Set(boardCards.map((card) => card.id));
+    const boardWasPendingCreate = (readEssentiaCache<PendingBoardCreate[]>(pendingBoardCreatesKey(userId)) ?? []).some((item) => item.board.id === boardId);
     const removeLocally = () => {
       const remaining = boards.filter((board) => board.id !== boardId);
       setBoards(remaining);
@@ -1073,7 +1074,7 @@ export default function BoardsPage() {
       discardBoardQueues();
       const queue = readEssentiaCache<PendingBoardDelete[]>(pendingBoardDeletesKey(userId)) ?? [];
       const alreadyQueued = queue.some((item) => item.id === boardId);
-      if (!alreadyQueued && !(readEssentiaCache<PendingBoardCreate[]>(pendingBoardCreatesKey(userId)) ?? []).some((item) => item.board.id === boardId)) {
+      if (!alreadyQueued && !boardWasPendingCreate) {
         writeEssentiaCache(pendingBoardDeletesKey(userId), [...queue, { id: boardId, updated_at: new Date().toISOString() }]);
       }
       removeLocally();
@@ -1086,7 +1087,7 @@ export default function BoardsPage() {
       if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
         discardBoardQueues();
         const queue = readEssentiaCache<PendingBoardDelete[]>(pendingBoardDeletesKey(userId)) ?? [];
-        if (!queue.some((item) => item.id === boardId)) writeEssentiaCache(pendingBoardDeletesKey(userId), [...queue, { id: boardId, updated_at: new Date().toISOString() }]);
+        if (!boardWasPendingCreate && !queue.some((item) => item.id === boardId)) writeEssentiaCache(pendingBoardDeletesKey(userId), [...queue, { id: boardId, updated_at: new Date().toISOString() }]);
         removeLocally();
         setNotice('Verbindung unterbrochen. Board lokal gelöscht und zur Synchronisierung vorgemerkt. Nicht synchronisierte Änderungen in diesem Board wurden verworfen.');
       } else setNotice(error.message);
