@@ -321,6 +321,15 @@ function Empty({ text }: { text: string }) { return <View style={styles.empty}><
 
 const styles = StyleSheet.create({
   root:{flex:1,backgroundColor:'#f8fafc'},
+  boardCardActive:{borderColor:'#64748b',backgroundColor:'#f1f5f9'},
+  boardRow:{flexDirection:'row',alignItems:'center',gap:12,marginBottom:12},
+  boardAvatar:{width:42,height:42,borderRadius:12,backgroundColor:'#e2e8f0',alignItems:'center',justifyContent:'center'},
+  boardAvatarText:{fontSize:18,fontWeight:'900',color:'#334155'},
+  boardInfo:{flex:1,minWidth:0},
+  secondaryText:{color:'#111827',fontWeight:'800'},
+  taskModule:{gap:10},
+  taskToolbar:{gap:8},
+  filterRow:{flexDirection:'row',gap:7,paddingBottom:4},
   tabScroller:{paddingHorizontal:12,paddingVertical:8,gap:8},
   tab:{minWidth:104,minHeight:42,paddingHorizontal:14,borderRadius:12,borderWidth:1,borderColor:'#d1d5db',alignItems:'center',justifyContent:'center',backgroundColor:'#fff'},
   tabActive:{backgroundColor:'#111827',borderColor:'#111827'},
