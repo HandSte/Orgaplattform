@@ -103,10 +103,12 @@ export default function AppIntegrated() {
           </ScrollView>
         </View>
       </View> : null}
-      {view !== 'overview' ? <MobileIntegrationHub supabase={supabase} userId={userId} selectedBoard={selectedBoard} boards={boards} onSelectedBoardChange={setSelectedBoard} onBoardDeleted={(boardId) => { const remaining = boards.filter(board => board.id !== boardId); setBoards(remaining); setSelectedBoard(remaining[0]?.id ?? null); setView('boards'); }} onOpenCard={(card: Card) => { setOpenCardId(card.id); setView('overview'); }} view={view} onViewChange={setView} showTabs={false} /> : null}
+      {view !== 'overview' ? <MobileIntegrationHub supabase={supabase} userId={userId} selectedBoard={selectedBoard} boards={boards} onSelectedBoardChange={setSelectedBoard} onBoardDeleted={(boardId) => { const remaining = boards.filter(board => board.id !== boardId); setBoards(remaining); setSelectedBoard(remaining[0]?.id ?? null); setView('boards'); }} onOpenCard={(card: Card) => { setOpenCardId(card.id); setView('overview'); }} view={view} onViewChange={(nextView) => setView(nextView ?? 'overview')} showTabs={false} /> : null}
     </View> : null}
   </View></AppErrorBoundary>;
 }
+
+function MenuItem({ label, icon, active, onPress }: { label: string; icon: string; active: boolean; onPress: () => void }) { return <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} style={[styles.menuItem, active && styles.menuItemActive]} onPress={onPress}><Text style={[styles.menuItemIcon, active && styles.menuItemIconActive]}>{icon}</Text><Text style={[styles.menuItemText, active && styles.menuItemTextActive]}>{label}</Text></Pressable>; }
 
 function NavButton({ label, icon, active, onPress }: { label: string; icon: string; active: boolean; onPress: () => void }) { return <Pressable accessibilityRole="tab" accessibilityState={{ selected: active }} style={[styles.navButton, active && styles.navButtonActive]} onPress={onPress}><Text style={[styles.navIcon, active && styles.navIconActive]}>{icon}</Text><Text style={[styles.navLabel, active && styles.navLabelActive]} numberOfLines={1}>{label}</Text></Pressable>; }
 
