@@ -105,12 +105,12 @@ export default function GlobalNavigation() {
 
   return (
     <>
-      {mobileVisible && <div style={{ position: 'fixed', top: 14, right: 16, zIndex: 10001, display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 10, border: `1px solid ${offlineSimulation ? '#d97706' : '#d1d9d0'}`, background: offlineSimulation ? '#fff7ed' : '#ffffff', color: offlineSimulation ? '#9a3412' : '#445247', boxShadow: '0 2px 10px rgba(0,0,0,.08)', fontSize: 12 }}>
+      <div style={{ position: 'fixed', top: 14, right: 16, zIndex: 10001, display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 10, border: `1px solid ${offlineSimulation ? '#d97706' : '#d1d9d0'}`, background: offlineSimulation ? '#fff7ed' : '#ffffff', color: offlineSimulation ? '#9a3412' : '#445247', boxShadow: '0 2px 10px rgba(0,0,0,.08)', fontSize: 12 }}>
         <span aria-live="polite">{offlineSimulation ? 'Offline-Simulation aktiv' : 'Online'}</span>
         <button type="button" onClick={toggleOfflineSimulation} aria-pressed={offlineSimulation} style={{ border: 0, borderRadius: 7, padding: '6px 9px', background: offlineSimulation ? '#c2410c' : '#526b55', color: '#fff', fontWeight: 650, cursor: 'pointer' }}>
           {offlineSimulation ? 'Offline beenden' : 'Offline testen'}
         </button>
-      </div>}
+      </div>
       {mobileVisible && <div className={mobileOpen ? 'mobile-navigation mobile-navigation-open' : 'mobile-navigation'}>
       <button
         type="button"
