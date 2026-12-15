@@ -21,6 +21,7 @@ type CachedBoardSnapshot = {
 };
 
 type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string };
+type PendingBoardDelete = { id: string; updated_at: string };
 type PendingBoardCreate = {
   board: Board;
   members: Array<{ board_id: string; user_id: string; role: BoardRole }>;
@@ -70,6 +71,7 @@ const pendingCardsKey = (userId: string) => `essentia.offline.${userId}.pending-
 const pendingListsKey = (userId: string) => `essentia.offline.${userId}.pending-lists`;
 const pendingBoardsKey = (userId: string) => `essentia.offline.${userId}.pending-board-updates`;
 const pendingBoardCreatesKey = (userId: string) => `essentia.offline.${userId}.pending-board-creates`;
+const pendingBoardDeletesKey = (userId: string) => `essentia.offline.${userId}.pending-board-deletes`;
 
 function applyPendingCardChanges(cards: Card[], userId: string): Card[] {
   const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
@@ -335,6 +337,29 @@ export default function BoardsPage() {
     void syncBoardCreates();
     return () => { cancelled = true; };
   }, [isOnline, userId, selectedBoardId]);
+
+  useEffect(() => {
+    if (!isOnline || !userId || !supabase) return;
+    let cancelled = false;
+    const syncBoardDeletes = async () => {
+      const key = pendingBoardDeletesKey(userId);
+      const queue = readEssentiaCache<PendingBoardDelete[]>(key) ?? [];
+      if (!queue.length) return;
+      const remaining: PendingBoardDelete[] = [];
+      for (let index = 0; index < queue.length; index++) {
+        if (cancelled) return;
+        const { error } = await supabase!.from('boards').delete().eq('id', queue[index].id);
+        if (error) { remaining.push(...queue.slice(index)); break; }
+      }
+      if (cancelled) return;
+      writeEssentiaCache(key, remaining);
+      if (remaining.length < queue.length) setNotice(remaining.length
+        ? 'Ein Teil der offline vorgemerkten Board-Löschungen wurde synchronisiert.'
+        : 'Offline vorgemerkte Board-Löschungen wurden synchronisiert.');
+    };
+    void syncBoardDeletes();
+    return () => { cancelled = true; };
+  }, [isOnline, userId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
@@ -1007,18 +1032,68 @@ export default function BoardsPage() {
 
   async function deleteBoard() {
     const client = supabase;
-    if (!client || !activeBoard || !['owner', 'admin'].includes(activeRole ?? '')) return;
+    if (!client || !activeBoard || !userId || !['owner', 'admin'].includes(activeRole ?? '')) return;
     if (!window.confirm(`Board „${activeBoard.name}“ wirklich löschen? Alle Listen und Aufgaben dieses Boards werden entfernt.`)) return;
     const boardId = activeBoard.id;
-    const { error } = await client.from('boards').delete().eq('id', boardId);
-    if (error) {
-      setNotice(error.message);
+    const boardLists = lists.filter((list) => list.board_id === boardId);
+    const listIds = new Set(boardLists.map((list) => list.id));
+    const boardCards = cards.filter((card) => listIds.has(card.list_id));
+    const cardIds = new Set(boardCards.map((card) => card.id));
+    const removeLocally = () => {
+      const remaining = boards.filter((board) => board.id !== boardId);
+      setBoards(remaining);
+      setSelectedBoardId(remaining[0]?.id ?? null);
+      setShowBoardSettings(false);
+      setLists((current) => current.filter((list) => list.board_id !== boardId));
+      setCards((current) => current.filter((card) => !listIds.has(card.list_id)));
+      try { window.localStorage.removeItem(boardSnapshotCacheKey(userId, boardId)); } catch {}
+      writeEssentiaCache(boardsCacheKey(userId), remaining);
+    };
+    const discardBoardQueues = () => {
+      const pendingCards = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
+      writeEssentiaCache(pendingCardsKey(userId), pendingCards.filter((item) => !item.list_id || !listIds.has(item.list_id)));
+      const pendingLists = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
+      writeEssentiaCache(pendingListsKey(userId), pendingLists.filter((item) => item.board_id !== boardId));
+      const pendingComments = readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? [];
+      writeEssentiaCache(`essentia.offline.${userId}.pending-comments`, pendingComments.filter((item) => !cardIds.has(item.card_id)));
+      const checklistKey = `essentia.offline.${userId}.pending-checklist`;
+      const pendingChecklist = readEssentiaCache<PendingChecklistAction[]>(checklistKey) ?? [];
+      writeEssentiaCache(checklistKey, pendingChecklist.filter((item) => !cardIds.has(item.card_id)));
+      const pendingUpdates = readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId)) ?? [];
+      writeEssentiaCache(pendingBoardsKey(userId), pendingUpdates.filter((item) => item.id !== boardId));
+      const pendingCreates = readEssentiaCache<PendingBoardCreate[]>(pendingBoardCreatesKey(userId)) ?? [];
+      writeEssentiaCache(pendingBoardCreatesKey(userId), pendingCreates.filter((item) => item.board.id !== boardId));
+      setPendingCardCount((readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? []).length);
+      setPendingListCount((readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? []).length);
+      setPendingCommentCount((readEssentiaCache<PendingComment[]>(`essentia.offline.${userId}.pending-comments`) ?? []).length);
+      setPendingChecklistCount((readEssentiaCache<PendingChecklistAction[]>(checklistKey) ?? []).length);
+    };
+
+    if (!navigator.onLine) {
+      discardBoardQueues();
+      const queue = readEssentiaCache<PendingBoardDelete[]>(pendingBoardDeletesKey(userId)) ?? [];
+      const alreadyQueued = queue.some((item) => item.id === boardId);
+      if (!alreadyQueued && !(readEssentiaCache<PendingBoardCreate[]>(pendingBoardCreatesKey(userId)) ?? []).some((item) => item.board.id === boardId)) {
+        writeEssentiaCache(pendingBoardDeletesKey(userId), [...queue, { id: boardId, updated_at: new Date().toISOString() }]);
+      }
+      removeLocally();
+      setNotice('Board offline gelöscht und zur Synchronisierung vorgemerkt. Nicht synchronisierte Änderungen in diesem Board wurden verworfen.');
       return;
     }
-    setShowBoardSettings(false);
-    const remaining = boards.filter((board) => board.id !== boardId);
-    setBoards(remaining);
-    setSelectedBoardId(remaining[0]?.id ?? null);
+
+    const { error } = await client.from('boards').delete().eq('id', boardId);
+    if (error) {
+      if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
+        discardBoardQueues();
+        const queue = readEssentiaCache<PendingBoardDelete[]>(pendingBoardDeletesKey(userId)) ?? [];
+        if (!queue.some((item) => item.id === boardId)) writeEssentiaCache(pendingBoardDeletesKey(userId), [...queue, { id: boardId, updated_at: new Date().toISOString() }]);
+        removeLocally();
+        setNotice('Verbindung unterbrochen. Board lokal gelöscht und zur Synchronisierung vorgemerkt. Nicht synchronisierte Änderungen in diesem Board wurden verworfen.');
+      } else setNotice(error.message);
+      return;
+    }
+    discardBoardQueues();
+    removeLocally();
   }
 
   async function signOut() {
