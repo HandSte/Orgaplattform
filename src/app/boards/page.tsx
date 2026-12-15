@@ -417,7 +417,7 @@ export default function BoardsPage() {
   }, [isOnline, userId, selectedBoardId]);
 
   useEffect(() => {
-    if (!isOnline || !userId || !supabase || pendingCommentCount === 0) return;
+    if (!isOnline || !userId || !supabase) return;
     let cancelled = false;
     const syncComments = async () => {
       const key = `essentia.offline.${userId}.pending-comments`;
@@ -440,7 +440,7 @@ export default function BoardsPage() {
     };
     void syncComments();
     return () => { cancelled = true; };
-  }, [isOnline, userId, pendingCommentCount]);
+  }, [isOnline, userId]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
