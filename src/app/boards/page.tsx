@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import BoardCardChecklist from '@/components/BoardCardChecklist';
 import CardModal from '@/components/CardModal';
-import { syncOfflineAttachments } from '@/lib/offline-attachments';
+import { removeOfflineAttachmentsForBoard, syncOfflineAttachments } from '@/lib/offline-attachments';
 import './boards.css';
 import '../workspace.css';
 import { supabase, supabaseConfigured } from '@/lib/supabase-browser';
@@ -1066,6 +1066,7 @@ export default function BoardsPage() {
       writeEssentiaCache(boardsCacheKey(userId), remaining);
     };
     const discardBoardQueues = () => {
+      void removeOfflineAttachmentsForBoard(boardId, userId).catch((error) => console.error('Offline-Dateien konnten beim Löschen des Boards nicht entfernt werden:', error));
       const pendingCards = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
       writeEssentiaCache(pendingCardsKey(userId), pendingCards.filter((item) => !item.list_id || !listIds.has(item.list_id)));
       const pendingLists = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
