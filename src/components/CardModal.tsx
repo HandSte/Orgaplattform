@@ -58,8 +58,12 @@ export default function CardModal({ card, onClose, onSaved, onDeleted }: Props) 
       const key = `essentia.offline.${userId}.pending-card-creates`;
       let queue: Array<Record<string, unknown>> = [];
       try { queue = JSON.parse(window.localStorage.getItem(key) || '[]'); } catch {}
-      queue.push({ id: card.id, operation: 'update', ...updates, assignee_ids: assigneeIds });
-      try { window.localStorage.setItem(key, JSON.stringify(queue)); } catch {
+      const previous = queue.find((item) => item.id === card.id);
+      const next = previous?.operation === 'create'
+        ? { ...previous, ...updates, assignee_ids: assigneeIds }
+        : { ...(previous ?? {}), id: card.id, operation: 'update', base_updated_at: previous?.base_updated_at ?? card.updated_at, ...updates, assignee_ids: assigneeIds };
+      const nextQueue = [...queue.filter((item) => item.id !== card.id), next];
+      try { window.localStorage.setItem(key, JSON.stringify(nextQueue)); } catch {
         setNotice('Lokaler Speicher ist nicht verfügbar. Änderungen konnten nicht vorgemerkt werden.');
         setSaving(false);
         return;
