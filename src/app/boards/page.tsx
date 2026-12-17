@@ -46,6 +46,7 @@ type PendingCardCreate = {
   created_by?: string | null;
   updated_at?: string;
   assignee_ids?: string[];
+  base_updated_at?: string;
 };
 
 function readEssentiaCache<T>(key: string): T | null {
@@ -514,7 +515,20 @@ export default function BoardsPage() {
       const remaining: PendingCardCreate[] = [];
       for (const item of queue) {
         if (cancelled) return;
-        const { id, operation, assignee_ids, ...values } = item;
+        const { id, operation, assignee_ids, base_updated_at, ...values } = item;
+        if (operation === 'update' && base_updated_at) {
+          const { data: current, error: readError } = await supabase!.from('cards').select('updated_at').eq('id', id).maybeSingle();
+          if (readError) {
+            remaining.push(item, ...queue.slice(queue.indexOf(item) + 1));
+            setNotice(`Synchronisierung angehalten: Aufgabe konnte nicht auf Änderungen geprüft werden. ${readError.message}`);
+            break;
+          }
+          if (!current || current.updated_at !== base_updated_at) {
+            remaining.push(item, ...queue.slice(queue.indexOf(item) + 1));
+            setNotice('Synchronisierung angehalten: Eine Aufgabe wurde zwischenzeitlich auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten; bitte prüfe die Aufgabe im Board.');
+            break;
+          }
+        }
         const { error } = operation === 'update'
           ? await supabase!.from('cards').update(values).eq('id', id)
           : await supabase!.from('cards').upsert({ id, ...values }, { onConflict: 'id' });
@@ -930,7 +944,7 @@ export default function BoardsPage() {
       const now = new Date().toISOString();
       const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
       const updates = [...changedById.values()].map((item) => ({
-        id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, updated_at: now,
+        id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, base_updated_at: item.updated_at, updated_at: now,
       }));
       writeEssentiaCache(pendingCardsKey(userId), [...queue, ...updates]);
       setCards(optimisticCards);
@@ -953,7 +967,7 @@ export default function BoardsPage() {
         const now = new Date().toISOString();
         const queue = readEssentiaCache<PendingCardCreate[]>(pendingCardsKey(userId)) ?? [];
         const updates = [...changedById.values()].map((item) => ({
-          id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, updated_at: now,
+          id: item.id, operation: 'update' as const, list_id: item.list_id, position: item.position, base_updated_at: item.updated_at, updated_at: now,
         }));
         writeEssentiaCache(pendingCardsKey(userId), [...queue, ...updates]);
         setPendingCardCount(queue.length + updates.length);
