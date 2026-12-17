@@ -77,12 +77,32 @@ export async function syncOfflineAttachments(client: SupabaseClient, userId: str
   for (const item of items.filter((entry) => !cardId || entry.card_id === cardId)) {
     const safeName = item.file_name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${item.board_id}/${item.card_id}/${item.id}-${safeName}`;
-    const { error: uploadError } = await client.storage.from('card-attachments').upload(path, item.blob, {
+    const { data: existingRow, error: lookupError } = await client
+      .from('card_attachments')
+      .select('id')
+      .eq('id', item.id)
+      .maybeSingle();
+    if (lookupError) return { synced, error: lookupError.message };
+    if (existingRow) {
+      await removeOfflineAttachment(item.id);
+      synced += 1;
+      continue;
+    }
+    let { error: uploadError } = await client.storage.from('card-attachments').upload(path, item.blob, {
       contentType: item.mime_type || 'application/octet-stream',
-      upsert: true,
+      upsert: false,
     });
+    if (uploadError && /already exists|duplicate/i.test(uploadError.message)) {
+      const { error: removeError } = await client.storage.from('card-attachments').remove([path]);
+      if (removeError) return { synced, error: removeError.message };
+      const retry = await client.storage.from('card-attachments').upload(path, item.blob, {
+        contentType: item.mime_type || 'application/octet-stream',
+        upsert: false,
+      });
+      uploadError = retry.error;
+    }
     if (uploadError) return { synced, error: uploadError.message };
-    const { error: rowError } = await client.from('card_attachments').upsert({
+    const { error: rowError } = await client.from('card_attachments').insert({
       id: item.id,
       card_id: item.card_id,
       uploader_id: userId,
@@ -91,7 +111,7 @@ export async function syncOfflineAttachments(client: SupabaseClient, userId: str
       mime_type: item.mime_type,
       size_bytes: item.size_bytes,
       created_at: item.created_at,
-    }, { onConflict: 'id' });
+    });
     if (rowError) return { synced, error: rowError.message };
     await removeOfflineAttachment(item.id);
     synced += 1;
