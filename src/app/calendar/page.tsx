@@ -296,7 +296,11 @@ export default function CalendarPage() {
       const action: PendingCalendarAction = editing
         ? { operation: 'update', id: eventId, user_id: userId, payload: { ...payload, updated_at: new Date().toISOString() } }
         : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
-      const nextQueue = [...queue.filter(item => item.id !== eventId), action];
+      const previous = queue.find(item => item.id === eventId);
+      const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
+        ? { ...previous, payload: { ...previous.payload, ...action.payload } }
+        : action;
+      const nextQueue = [...queue.filter(item => item.id !== eventId), nextAction];
       if (!writeQueue(userId, nextQueue)) {
         setNotice('Lokaler Speicher ist voll. Der Termin konnte nicht offline vorgemerkt werden.');
         setSaving(false);
@@ -323,7 +327,11 @@ export default function CalendarPage() {
         const action: PendingCalendarAction = editing
           ? { operation: 'update', id: eventId, user_id: userId, payload: { ...payload, updated_at: new Date().toISOString() } }
           : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
-        if (writeQueue(userId, [...queue.filter(item => item.id !== eventId), action])) {
+        const previous = queue.find(item => item.id === eventId);
+        const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
+          ? { ...previous, payload: { ...previous.payload, ...action.payload } }
+          : action;
+        if (writeQueue(userId, [...queue.filter(item => item.id !== eventId), nextAction])) {
           const optimistic: CalendarEvent = { id: eventId, ...payload, created_by: userId, created_at: editing?.created_at ?? new Date().toISOString(), updated_at: new Date().toISOString() };
           const nextEvents = editing
             ? manualEvents.map(event => event.id === eventId ? { ...optimistic, kind: 'manual' as const, boardName: boardId ? boards.find(board => board.id === boardId)?.name ?? 'Board' : null } : event)
@@ -346,7 +354,10 @@ export default function CalendarPage() {
     if (!supabase || !editing || !window.confirm(`Termin „${editing.title}“ wirklich löschen?`)) return;
     if (!userId) return;
     const queue = readQueue(userId);
-    const nextQueue = [...queue.filter(item => item.id !== editing.id), { operation: 'delete' as const, id: editing.id, user_id: userId }];
+    const previous = queue.find(item => item.id === editing.id);
+    const nextQueue = previous?.operation === 'create'
+      ? queue.filter(item => item.id !== editing.id)
+      : [...queue.filter(item => item.id !== editing.id), { operation: 'delete' as const, id: editing.id, user_id: userId }];
     if (!navigator.onLine) {
       if (!writeQueue(userId, nextQueue)) return setNotice('Lokaler Speicher ist voll. Termin konnte nicht zur Löschung vorgemerkt werden.');
       const nextEvents = manualEvents.filter(event => event.id !== editing.id);
