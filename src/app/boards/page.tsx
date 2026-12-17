@@ -21,7 +21,7 @@ type CachedBoardSnapshot = {
   role: BoardRole | null;
 };
 
-type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string };
+type PendingBoardUpdate = { id: string; name: string; description: string | null; updated_at: string; base_updated_at?: string };
 type PendingBoardDelete = { id: string; updated_at: string };
 type PendingBoardCreate = {
   board: Board;
@@ -33,7 +33,7 @@ type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
-type SyncConflict = { kind: 'card' | 'list'; id: string; local: Record<string, unknown>; server: Record<string, unknown> | null };
+type SyncConflict = { kind: 'card' | 'list' | 'board'; id: string; local: Record<string, unknown>; server: Record<string, unknown> | null };
 
 type PendingCardCreate = {
   id: string;
@@ -391,7 +391,18 @@ export default function BoardsPage() {
       const remaining: PendingBoardUpdate[] = [];
       for (let index = 0; index < queue.length; index++) {
         if (cancelled) return;
-        const { error } = await supabase!.from('boards').update({ name: queue[index].name, description: queue[index].description, updated_at: queue[index].updated_at }).eq('id', queue[index].id);
+        const item = queue[index];
+        if (item.base_updated_at) {
+          const { data: current, error: readError } = await supabase!.from('boards').select('*').eq('id', item.id).maybeSingle();
+          if (readError) { remaining.push(...queue.slice(index)); setNotice(`Synchronisierung angehalten: Board konnte nicht auf Konflikte geprüft werden. ${readError.message}`); break; }
+          if (!current || current.updated_at !== item.base_updated_at) {
+            remaining.push(...queue.slice(index));
+            setSyncConflict({ kind: 'board', id: item.id, local: { name: item.name, description: item.description }, server: current as unknown as Record<string, unknown> | null });
+            setNotice('Eine Board-Änderung muss geklärt werden. Deine Offline-Version bleibt lokal gespeichert.');
+            break;
+          }
+        }
+        const { error } = await supabase!.from('boards').update({ name: item.name, description: item.description, updated_at: item.updated_at }).eq('id', item.id);
         if (error) { remaining.push(...queue.slice(index)); break; }
       }
       if (cancelled) return;
@@ -1019,7 +1030,7 @@ export default function BoardsPage() {
     const normalizeBoardName = (name: string) => name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase('de-DE');
     if (!navigator.onLine) {
       const updatedAt = new Date().toISOString();
-      const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt };
+      const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt, base_updated_at: readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId))?.find((item) => item.id === activeBoard.id)?.base_updated_at ?? activeBoard.updated_at };
       const queue = readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId)) ?? [];
       writeEssentiaCache(pendingBoardsKey(userId), [...queue.filter((item) => item.id !== activeBoard.id), update]);
       const updatedBoard = { ...activeBoard, name: update.name, description: update.description, updated_at: updatedAt };
