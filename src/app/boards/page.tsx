@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import BoardCardChecklist from '@/components/BoardCardChecklist';
 import CardModal from '@/components/CardModal';
+import { syncOfflineAttachments } from '@/lib/offline-attachments';
 import './boards.css';
 import '../workspace.css';
 import { supabase, supabaseConfigured } from '@/lib/supabase-browser';
@@ -270,6 +271,20 @@ export default function BoardsPage() {
       window.removeEventListener('offline', handleOffline);
     };
   }, []);
+
+  useEffect(() => {
+    const client = supabase;
+    if (!client || !userId) return;
+    const syncAttachments = () => {
+      void syncOfflineAttachments(client, userId).then(({ synced, error }) => {
+        if (error) setNotice(error);
+        else if (synced) setNotice(`${synced} Dateianhang/Dateianhänge wurden nachträglich hochgeladen.`);
+      }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Datei-Synchronisierung fehlgeschlagen.'));
+    };
+    window.addEventListener('online', syncAttachments);
+    if (navigator.onLine) syncAttachments();
+    return () => window.removeEventListener('online', syncAttachments);
+  }, [userId]);
 
   useEffect(() => {
     if (!userId) {
