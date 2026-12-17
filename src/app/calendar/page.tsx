@@ -346,7 +346,7 @@ export default function CalendarPage() {
       const queue = readQueue(userId);
       const eventId = editing?.id ?? crypto.randomUUID();
       const action: PendingCalendarAction = editing
-        ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find(item => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
+        ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find((item): item is Extract<PendingCalendarAction, { operation: 'update' }> => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
         : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
       const previous = queue.find(item => item.id === eventId);
       const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
@@ -377,7 +377,7 @@ export default function CalendarPage() {
         const queue = readQueue(userId);
         const eventId = editing?.id ?? crypto.randomUUID();
         const action: PendingCalendarAction = editing
-          ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find(item => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
+          ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find((item): item is Extract<PendingCalendarAction, { operation: 'update' }> => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
           : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
         const previous = queue.find(item => item.id === eventId);
         const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
