@@ -50,52 +50,81 @@ export default function CalendarPage() {
   const [boardId, setBoardId] = useState('');
   const [saving, setSaving] = useState(false);
 
+  const cacheKey = (id: string) => `essentia.offline.${id}.calendar`;
   async function load() {
     if (!supabase) return;
     setLoading(true);
+    setNotice('');
     const { data: session } = await supabase.auth.getSession();
-    setUserId(session.session?.user?.id ?? null);
+    const currentUserId = session.session?.user?.id ?? null;
+    setUserId(currentUserId);
+    const applyCache = () => {
+      if (!currentUserId) return false;
+      try {
+        const cached = JSON.parse(window.localStorage.getItem(cacheKey(currentUserId)) || 'null') as {
+          boards: Board[];
+          manualEvents: Array<CalendarEvent & { kind: 'manual'; boardName: string | null }>;
+          dueEvents: Array<{ id: string; title: string; due_at: string; boardId: string; boardName: string; kind: 'task' }>;
+        } | null;
+        if (!cached) return false;
+        setBoards(cached.boards ?? []);
+        setManualEvents(cached.manualEvents ?? []);
+        setDueEvents(cached.dueEvents ?? []);
+        return true;
+      } catch { return false; }
+    };
+    if (!navigator.onLine) {
+      const restored = applyCache();
+      setNotice(restored ? 'Offline-Modus: Der zuletzt synchronisierte Kalender wird angezeigt.' : 'Offline sind noch keine Kalenderdaten gespeichert. Öffne den Kalender einmal mit Internetverbindung.');
+      setLoading(false);
+      return;
+    }
     const [{ data: boardData, error: boardError }, { data: eventData, error: eventError }] = await Promise.all([
       supabase.from('boards').select('*').order('updated_at', { ascending: false }),
       supabase.from('calendar_events').select('*').order('starts_at', { ascending: true }),
     ]);
-    if (boardError) setNotice(boardError.message);
-    if (eventError) setNotice(eventError.message);
+    if (boardError || eventError) {
+      const restored = applyCache();
+      setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : (boardError?.message ?? eventError?.message ?? 'Kalender konnte nicht geladen werden.'));
+      setLoading(false);
+      return;
+    }
     const nextBoards = (boardData ?? []) as Board[];
-    setBoards(nextBoards);
     const boardMap = new Map(nextBoards.map(board => [board.id, board.name]));
-    setManualEvents(((eventData ?? []) as CalendarEvent[]).map(event => ({ ...event, kind: 'manual' as const, boardName: event.board_id ? boardMap.get(event.board_id) ?? 'Board' : null })));
-
-    // Calendar is workspace-wide: task due dates are loaded from every board,
-    // independent of the currently selected board.
+    const nextManualEvents = ((eventData ?? []) as CalendarEvent[]).map(event => ({ ...event, kind: 'manual' as const, boardName: event.board_id ? boardMap.get(event.board_id) ?? 'Board' : null }));
+    let nextDueEvents: Array<{ id: string; title: string; due_at: string; boardId: string; boardName: string; kind: 'task' }> = [];
     const boardIds = nextBoards.map(board => board.id);
     if (boardIds.length) {
-      const { data: listData, error: listError } = await supabase
-        .from('lists')
-        .select('id,board_id')
-        .in('board_id', boardIds);
-      if (listError) setNotice(listError.message);
+      const { data: listData, error: listError } = await supabase.from('lists').select('id,board_id').in('board_id', boardIds);
+      if (listError) {
+        const restored = applyCache();
+        setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : listError.message);
+        setLoading(false);
+        return;
+      }
       const listRows = (listData ?? []) as Array<{ id: string; board_id: string }>;
       const listIds = listRows.map(list => list.id);
       if (listIds.length) {
-        const { data: cardData, error: cardError } = await supabase
-          .from('cards')
-          .select('id,title,due_at,list_id')
-          .not('due_at', 'is', null)
-          .in('list_id', listIds);
-        if (cardError) setNotice(cardError.message);
+        const { data: cardData, error: cardError } = await supabase.from('cards').select('id,title,due_at,list_id').not('due_at', 'is', null).in('list_id', listIds);
+        if (cardError) {
+          const restored = applyCache();
+          setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : cardError.message);
+          setLoading(false);
+          return;
+        }
         const listBoard = new Map(listRows.map(list => [list.id, list.board_id]));
-        setDueEvents(((cardData ?? []) as Array<{ id: string; title: string; due_at: string; list_id: string }>)
+        nextDueEvents = ((cardData ?? []) as Array<{ id: string; title: string; due_at: string; list_id: string }>)
           .map(card => {
             const boardId = listBoard.get(card.list_id) ?? '';
             return { id: card.id, title: card.title, due_at: card.due_at, boardId, boardName: boardMap.get(boardId) ?? 'Board', kind: 'task' as const };
-          })
-          .filter(item => item.boardId));
-      } else {
-        setDueEvents([]);
+          }).filter(item => item.boardId);
       }
-    } else {
-      setDueEvents([]);
+    }
+    setBoards(nextBoards);
+    setManualEvents(nextManualEvents);
+    setDueEvents(nextDueEvents);
+    if (currentUserId) {
+      try { window.localStorage.setItem(cacheKey(currentUserId), JSON.stringify({ boards: nextBoards, manualEvents: nextManualEvents, dueEvents: nextDueEvents })); } catch {}
     }
     setLoading(false);
   }
