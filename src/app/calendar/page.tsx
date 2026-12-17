@@ -110,8 +110,23 @@ export default function CalendarPage() {
           dueEvents: Array<{ id: string; title: string; due_at: string; boardId: string; boardName: string; kind: 'task' }>;
         } | null;
         if (!cached) return false;
+        const cachedEvents = [...(cached.manualEvents ?? [])];
+        for (const action of readQueue(currentUserId)) {
+          if (action.operation === 'delete') {
+            const index = cachedEvents.findIndex(event => event.id === action.id);
+            if (index >= 0) cachedEvents.splice(index, 1);
+          } else if (action.operation === 'create') {
+            if (!cachedEvents.some(event => event.id === action.id)) cachedEvents.push({
+              id: action.id, ...action.payload, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+              kind: 'manual', boardName: action.payload.board_id ? cached.boards.find(board => board.id === action.payload.board_id)?.name ?? 'Board' : null,
+            });
+          } else {
+            const index = cachedEvents.findIndex(event => event.id === action.id);
+            if (index >= 0) cachedEvents[index] = { ...cachedEvents[index], ...action.payload, kind: 'manual', boardName: action.payload.board_id ? cached.boards.find(board => board.id === action.payload.board_id)?.name ?? 'Board' : null };
+          }
+        }
         setBoards(cached.boards ?? []);
-        setManualEvents(cached.manualEvents ?? []);
+        setManualEvents(cachedEvents);
         setDueEvents(cached.dueEvents ?? []);
         return true;
       } catch { return false; }
