@@ -57,6 +57,17 @@ export async function getOfflineAttachments(cardId: string, userId: string): Pro
   return items.filter((item) => item.uploader_id === userId).sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
+export async function getAllOfflineAttachments(userId: string): Promise<OfflineAttachment[]> {
+  const db = await openDatabase();
+  const items = await new Promise<OfflineAttachment[]>((resolve, reject) => {
+    const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).index('uploader_id').getAll(userId);
+    request.onsuccess = () => resolve(request.result as OfflineAttachment[]);
+    request.onerror = () => reject(request.error ?? new Error('Lokale Dateien konnten nicht geladen werden.'));
+  });
+  db.close();
+  return items.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
 export async function removeOfflineAttachmentsForBoard(boardId: string, userId: string): Promise<void> {
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {
