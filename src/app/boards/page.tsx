@@ -278,7 +278,7 @@ export default function BoardsPage() {
     const syncAttachments = () => {
       void syncOfflineAttachments(client, userId).then(({ synced, error }) => {
         if (error) setNotice(error);
-        else if (synced) setNotice(`${synced} Dateianhang/Dateianhänge wurden nachträglich hochgeladen.`);
+        else if (synced) { setNotice(`${synced} Dateianhang/Dateianhänge wurden nachträglich hochgeladen.`); window.dispatchEvent(new CustomEvent('essentia:attachments-synced')); }
       }).catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Datei-Synchronisierung fehlgeschlagen.'));
     };
     window.addEventListener('online', syncAttachments);
