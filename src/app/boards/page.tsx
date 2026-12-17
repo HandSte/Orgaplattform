@@ -414,7 +414,7 @@ export default function BoardsPage() {
     };
     void syncBoardUpdates();
     return () => { cancelled = true; };
-  }, [isOnline, userId]);
+  }, [isOnline, userId, conflictRevision]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
