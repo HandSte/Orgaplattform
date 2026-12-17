@@ -33,6 +33,8 @@ type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
+type SyncConflict = { kind: 'card' | 'list'; id: string; local: Record<string, unknown>; server: Record<string, unknown> | null };
+
 type PendingCardCreate = {
   id: string;
   operation?: 'create' | 'update';
@@ -128,6 +130,8 @@ export default function BoardsPage() {
   const [pendingChecklistCount, setPendingChecklistCount] = useState(0);
   const [pendingCommentCount, setPendingCommentCount] = useState(0);
   const [notice, setNotice] = useState('');
+  const [syncConflict, setSyncConflict] = useState<SyncConflict | null>(null);
+  const [conflictRevision, setConflictRevision] = useState(0);
   const [duplicateNameMessage, setDuplicateNameMessage] = useState('');
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -414,7 +418,7 @@ export default function BoardsPage() {
         const item = queue[index];
         const { operation, ...values } = item;
         if (operation === 'update' && item.base_updated_at) {
-          const { data: current, error: readError } = await supabase!.from('lists').select('updated_at').eq('id', item.id).maybeSingle();
+          const { data: current, error: readError } = await supabase!.from('lists').select('*').eq('id', item.id).maybeSingle();
           if (readError) {
             remaining.push(...queue.slice(index));
             setNotice(`Synchronisierung angehalten: Listenänderung konnte nicht auf Konflikte geprüft werden. ${readError.message}`);
@@ -422,7 +426,8 @@ export default function BoardsPage() {
           }
           if (!current || current.updated_at !== item.base_updated_at) {
             remaining.push(...queue.slice(index));
-            setNotice('Synchronisierung angehalten: Diese Liste wurde zwischenzeitlich auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten.');
+            setSyncConflict({ kind: 'list', id: item.id, local: { name: item.name, updated_at: item.updated_at }, server: current as unknown as Record<string, unknown> | null });
+            setNotice('Eine Listenänderung muss geklärt werden. Deine Offline-Version bleibt lokal gespeichert.');
             break;
           }
         }
@@ -443,7 +448,7 @@ export default function BoardsPage() {
     };
     void syncLists();
     return () => { cancelled = true; };
-  }, [isOnline, userId, selectedBoardId]);
+  }, [isOnline, userId, selectedBoardId, conflictRevision]);
 
   useEffect(() => {
     if (!isOnline || !userId || !supabase) return;
@@ -530,7 +535,7 @@ export default function BoardsPage() {
         if (cancelled) return;
         const { id, operation, assignee_ids, base_updated_at, ...values } = item;
         if (operation === 'update' && base_updated_at) {
-          const { data: current, error: readError } = await supabase!.from('cards').select('updated_at').eq('id', id).maybeSingle();
+          const { data: current, error: readError } = await supabase!.from('cards').select('*').eq('id', id).maybeSingle();
           if (readError) {
             remaining.push(item, ...queue.slice(queue.indexOf(item) + 1));
             setNotice(`Synchronisierung angehalten: Aufgabe konnte nicht auf Änderungen geprüft werden. ${readError.message}`);
@@ -538,7 +543,8 @@ export default function BoardsPage() {
           }
           if (!current || current.updated_at !== base_updated_at) {
             remaining.push(item, ...queue.slice(queue.indexOf(item) + 1));
-            setNotice('Synchronisierung angehalten: Eine Aufgabe wurde zwischenzeitlich auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten; bitte prüfe die Aufgabe im Board.');
+            setSyncConflict({ kind: 'card', id, local: { ...values, ...(assignee_ids ? { assignee_ids } : {}) }, server: current as unknown as Record<string, unknown> | null });
+            setNotice('Eine Aufgabenänderung muss geklärt werden. Deine Offline-Version bleibt lokal gespeichert.');
             break;
           }
         }
@@ -571,7 +577,7 @@ export default function BoardsPage() {
     }
     void syncPendingCards();
     return () => { cancelled = true; };
-  }, [isOnline, userId, pendingCardCount, selectedBoardId]);
+  }, [isOnline, userId, pendingCardCount, selectedBoardId, conflictRevision]);
 
   useEffect(() => {
     void loadBoards();
@@ -1140,6 +1146,47 @@ export default function BoardsPage() {
     removeLocally();
   }
 
+  async function resolveSyncConflict(choice: 'local' | 'server') {
+    const conflict = syncConflict;
+    if (!conflict || !userId) return;
+    if (conflict.kind === 'card') {
+      const key = pendingCardsKey(userId);
+      const queue = readEssentiaCache<PendingCardCreate[]>(key) ?? [];
+      if (choice === 'server') {
+        writeEssentiaCache(key, queue.filter((item) => item.id !== conflict.id));
+        setPendingCardCount(Math.max(0, queue.length - 1));
+        setSyncConflict(null);
+        if (selectedBoardId) await loadBoard(selectedBoardId);
+        setNotice('Die Server-Version der Aufgabe wurde übernommen. Die lokale Änderung wurde verworfen.');
+        return;
+      }
+      if (!conflict.server) {
+        setNotice('Die Aufgabe existiert auf dem Server nicht mehr. Die lokale Version kann hier nicht automatisch wiederhergestellt werden.');
+        return;
+      }
+      writeEssentiaCache(key, queue.map((item) => item.id === conflict.id ? { ...item, base_updated_at: String(conflict.server?.updated_at ?? '') } : item));
+    } else {
+      const key = pendingListsKey(userId);
+      const queue = readEssentiaCache<PendingListChange[]>(key) ?? [];
+      if (choice === 'server') {
+        writeEssentiaCache(key, queue.filter((item) => item.id !== conflict.id));
+        setPendingListCount(Math.max(0, queue.length - 1));
+        setSyncConflict(null);
+        if (selectedBoardId) await loadBoard(selectedBoardId);
+        setNotice('Die Server-Version der Liste wurde übernommen. Die lokale Umbenennung wurde verworfen.');
+        return;
+      }
+      if (!conflict.server) {
+        setNotice('Die Liste existiert auf dem Server nicht mehr. Die lokale Version kann hier nicht automatisch wiederhergestellt werden.');
+        return;
+      }
+      writeEssentiaCache(key, queue.map((item) => item.id === conflict.id ? { ...item, base_updated_at: String(conflict.server?.updated_at ?? '') } : item));
+    }
+    setSyncConflict(null);
+    setNotice('Deine Offline-Version wurde ausgewählt und wird erneut synchronisiert.');
+    setConflictRevision((value) => value + 1);
+  }
+
   async function signOut() {
     if (supabase) await supabase.auth.signOut();
     window.location.href = '/';
@@ -1201,6 +1248,30 @@ export default function BoardsPage() {
         {pendingChecklistCount > 0 && <div className="notice" role="status">{pendingChecklistCount} Checklistenänderung(en) warten auf Synchronisierung.</div>}
         {pendingCommentCount > 0 && <div className="notice" role="status">{pendingCommentCount} Kommentar(e) warten auf Synchronisierung.</div>}
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')} aria-label="Hinweis schließen">×</button></div>}
+
+        {syncConflict && (
+          <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="sync-conflict-title">
+            <div className="board-create-dialog">
+              <header><div><p className="eyebrow">Synchronisierung</p><h2 id="sync-conflict-title">Änderungskonflikt</h2><p>Dieser Eintrag wurde offline und zwischenzeitlich auf einem anderen Gerät geändert. Wähle bewusst, welche Version gelten soll.</p></div></header>
+              <div className="board-create-fields">
+                <section className="module-card">
+                  <strong>Deine Offline-Version</strong>
+                  {syncConflict.kind === 'card' ? <>
+                    <p><b>Titel:</b> {String(syncConflict.local.title ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.local.description ?? '—')}</p><p><b>Priorität:</b> {String(syncConflict.local.priority ?? '—')}</p><p><b>Fälligkeit:</b> {String(syncConflict.local.due_at ?? '—')}</p>
+                  </> : <p><b>Listenname:</b> {String(syncConflict.local.name ?? '—')}</p>}
+                </section>
+                <section className="module-card">
+                  <strong>Aktuelle Server-Version</strong>
+                  {syncConflict.server ? syncConflict.kind === 'card' ? <>
+                    <p><b>Titel:</b> {String(syncConflict.server.title ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.server.description ?? '—')}</p><p><b>Priorität:</b> {String(syncConflict.server.priority ?? '—')}</p><p><b>Fälligkeit:</b> {String(syncConflict.server.due_at ?? '—')}</p>
+                  </> : <p><b>Listenname:</b> {String(syncConflict.server.name ?? '—')}</p> : <p>Der Eintrag wurde auf dem Server gelöscht.</p>}
+                </section>
+              </div>
+              <footer><button className="ghost" onClick={() => void resolveSyncConflict('server')}>Server-Version übernehmen</button><button className="primary" onClick={() => void resolveSyncConflict('local')} disabled={!syncConflict.server}>Meine Offline-Version behalten</button></footer>
+            </div>
+          </div>
+        )}
+
 
         <section className="board-strip-section">
           <div className="board-strip-head">
