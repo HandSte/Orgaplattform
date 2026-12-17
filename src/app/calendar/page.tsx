@@ -12,6 +12,11 @@ type BoardEvent = {
   date: string;
   kind: 'board';
 };
+type PendingCalendarAction =
+  | { operation: 'create'; id: string; user_id: string; payload: Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> }
+  | { operation: 'update'; id: string; user_id: string; base_updated_at?: string; payload: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id' | 'updated_at'>> }
+  | { operation: 'delete'; id: string; user_id: string };
+type CalendarSyncConflict = { id: string; local: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id'>>; server: CalendarEvent | null };
 type CalendarItem =
   | BoardEvent
   | (CalendarEvent & { kind: 'manual'; boardName: string | null })
@@ -49,58 +54,195 @@ export default function CalendarPage() {
   const [allDay, setAllDay] = useState(false);
   const [boardId, setBoardId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncConflict, setSyncConflict] = useState<CalendarSyncConflict | null>(null);
+
+  const cacheKey = (id: string) => `essentia.offline.${id}.calendar`;
+  const queueKey = (id: string) => `essentia.offline.${id}.pending-calendar`;
+  function readQueue(id: string): PendingCalendarAction[] {
+    try { return JSON.parse(window.localStorage.getItem(queueKey(id)) || '[]') as PendingCalendarAction[]; } catch { return []; }
+  }
+  function writeQueue(id: string, queue: PendingCalendarAction[]) {
+    try { window.localStorage.setItem(queueKey(id), JSON.stringify(queue)); return true; } catch { return false; }
+  }
+  function cacheCalendar(nextManual: Array<CalendarEvent & { kind: 'manual'; boardName: string | null }>, nextBoards = boards, nextDue = dueEvents) {
+    if (!userId) return;
+    try { window.localStorage.setItem(cacheKey(userId), JSON.stringify({ boards: nextBoards, manualEvents: nextManual, dueEvents: nextDue })); } catch {}
+  }
+  async function syncPendingCalendar(currentUserId: string) {
+    if (!supabase || !navigator.onLine) return;
+    const queue = readQueue(currentUserId);
+    const remaining: PendingCalendarAction[] = [];
+    for (let index = 0; index < queue.length; index++) {
+      const action = queue[index];
+      if (action.user_id !== currentUserId) continue;
+      let error: { message: string } | null = null;
+      if (action.operation === 'create') {
+        const { data: existing, error: lookupError } = await supabase.from('calendar_events').select('id').eq('id', action.id).maybeSingle();
+        if (lookupError) error = lookupError;
+        else if (!existing) {
+          const { error: insertError } = await supabase.from('calendar_events').insert({ id: action.id, ...action.payload });
+          error = insertError;
+        }
+      } else if (action.operation === 'update') {
+        const { data: current, error: lookupError } = await supabase.from('calendar_events').select('*').eq('id', action.id).maybeSingle();
+        if (lookupError) error = lookupError;
+        else if (!current || (action.base_updated_at && current.updated_at !== action.base_updated_at)) {
+          remaining.push(...queue.slice(index));
+          setSyncConflict({ id: action.id, local: action.payload, server: current as CalendarEvent | null });
+          setNotice(!current
+            ? 'Ein offline bearbeiteter Kalendertermin wurde zwischenzeitlich auf dem Server gelöscht. Die Änderung bleibt lokal erhalten.'
+            : 'Änderungskonflikt im Kalender: Bitte entscheide, welche Version gelten soll.');
+          break;
+        } else {
+          const { error: updateError } = await supabase.from('calendar_events').update(action.payload).eq('id', action.id);
+          error = updateError;
+        }
+      } else {
+        const { error: deleteError } = await supabase.from('calendar_events').delete().eq('id', action.id);
+        error = deleteError;
+      }
+      if (error) { remaining.push(...queue.slice(index)); break; }
+    }
+    writeQueue(currentUserId, remaining);
+    if (remaining.length) setNotice('Einige Kalenderänderungen warten noch auf Synchronisierung.');
+  }
+  async function resolveCalendarConflict(choice: 'server' | 'local') {
+    if (!userId || !syncConflict) return;
+    const queue = readQueue(userId);
+    if (choice === 'server') {
+      writeQueue(userId, queue.filter(item => !(item.operation === 'update' && item.id === syncConflict.id)));
+      setSyncConflict(null);
+      setNotice('Die Server-Version wurde übernommen.');
+      await load();
+      return;
+    }
+    if (!syncConflict.server) {
+      setNotice('Der Termin wurde auf dem Server gelöscht. Die lokale Änderung kann hier nicht automatisch wiederhergestellt werden.');
+      return;
+    }
+    const nextQueue = queue.map(item => item.operation === 'update' && item.id === syncConflict.id
+      ? { ...item, base_updated_at: syncConflict.server!.updated_at }
+      : item);
+    writeQueue(userId, nextQueue);
+    setSyncConflict(null);
+    setNotice('Deine lokale Version wird erneut synchronisiert.');
+    await syncPendingCalendar(userId);
+    await load();
+  }
 
   async function load() {
     if (!supabase) return;
     setLoading(true);
+    setNotice('');
     const { data: session } = await supabase.auth.getSession();
-    setUserId(session.session?.user?.id ?? null);
+    const currentUserId = session.session?.user?.id ?? null;
+    setUserId(currentUserId);
+    if (currentUserId && navigator.onLine) await syncPendingCalendar(currentUserId);
+    const applyCache = () => {
+      if (!currentUserId) return false;
+      try {
+        const cached = JSON.parse(window.localStorage.getItem(cacheKey(currentUserId)) || 'null') as {
+          boards: Board[];
+          manualEvents: Array<CalendarEvent & { kind: 'manual'; boardName: string | null }>;
+          dueEvents: Array<{ id: string; title: string; due_at: string; boardId: string; boardName: string; kind: 'task' }>;
+        } | null;
+        if (!cached) return false;
+        const cachedEvents = [...(cached.manualEvents ?? [])];
+        for (const action of readQueue(currentUserId)) {
+          if (action.operation === 'delete') {
+            const index = cachedEvents.findIndex(event => event.id === action.id);
+            if (index >= 0) cachedEvents.splice(index, 1);
+          } else if (action.operation === 'create') {
+            if (!cachedEvents.some(event => event.id === action.id)) cachedEvents.push({
+              id: action.id, ...action.payload, created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+              kind: 'manual', boardName: action.payload.board_id ? cached.boards.find(board => board.id === action.payload.board_id)?.name ?? 'Board' : null,
+            });
+          } else {
+            const index = cachedEvents.findIndex(event => event.id === action.id);
+            if (index >= 0) cachedEvents[index] = { ...cachedEvents[index], ...action.payload, kind: 'manual', boardName: action.payload.board_id ? cached.boards.find(board => board.id === action.payload.board_id)?.name ?? 'Board' : null };
+          }
+        }
+        setBoards(cached.boards ?? []);
+        setManualEvents(cachedEvents);
+        setDueEvents(cached.dueEvents ?? []);
+        return true;
+      } catch { return false; }
+    };
+    if (!navigator.onLine) {
+      const restored = applyCache();
+      setNotice(restored ? 'Offline-Modus: Der zuletzt synchronisierte Kalender wird angezeigt.' : 'Offline sind noch keine Kalenderdaten gespeichert. Öffne den Kalender einmal mit Internetverbindung.');
+      setLoading(false);
+      return;
+    }
     const [{ data: boardData, error: boardError }, { data: eventData, error: eventError }] = await Promise.all([
       supabase.from('boards').select('*').order('updated_at', { ascending: false }),
       supabase.from('calendar_events').select('*').order('starts_at', { ascending: true }),
     ]);
-    if (boardError) setNotice(boardError.message);
-    if (eventError) setNotice(eventError.message);
+    if (boardError || eventError) {
+      const restored = applyCache();
+      setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : (boardError?.message ?? eventError?.message ?? 'Kalender konnte nicht geladen werden.'));
+      setLoading(false);
+      return;
+    }
     const nextBoards = (boardData ?? []) as Board[];
-    setBoards(nextBoards);
     const boardMap = new Map(nextBoards.map(board => [board.id, board.name]));
-    setManualEvents(((eventData ?? []) as CalendarEvent[]).map(event => ({ ...event, kind: 'manual' as const, boardName: event.board_id ? boardMap.get(event.board_id) ?? 'Board' : null })));
-
-    // Calendar is workspace-wide: task due dates are loaded from every board,
-    // independent of the currently selected board.
+    const nextManualEvents = ((eventData ?? []) as CalendarEvent[]).map(event => ({ ...event, kind: 'manual' as const, boardName: event.board_id ? boardMap.get(event.board_id) ?? 'Board' : null }));
+    let nextDueEvents: Array<{ id: string; title: string; due_at: string; boardId: string; boardName: string; kind: 'task' }> = [];
     const boardIds = nextBoards.map(board => board.id);
     if (boardIds.length) {
-      const { data: listData, error: listError } = await supabase
-        .from('lists')
-        .select('id,board_id')
-        .in('board_id', boardIds);
-      if (listError) setNotice(listError.message);
+      const { data: listData, error: listError } = await supabase.from('lists').select('id,board_id').in('board_id', boardIds);
+      if (listError) {
+        const restored = applyCache();
+        setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : listError.message);
+        setLoading(false);
+        return;
+      }
       const listRows = (listData ?? []) as Array<{ id: string; board_id: string }>;
       const listIds = listRows.map(list => list.id);
       if (listIds.length) {
-        const { data: cardData, error: cardError } = await supabase
-          .from('cards')
-          .select('id,title,due_at,list_id')
-          .not('due_at', 'is', null)
-          .in('list_id', listIds);
-        if (cardError) setNotice(cardError.message);
+        const { data: cardData, error: cardError } = await supabase.from('cards').select('id,title,due_at,list_id').not('due_at', 'is', null).in('list_id', listIds);
+        if (cardError) {
+          const restored = applyCache();
+          setNotice(restored ? 'Verbindung fehlgeschlagen. Der zuletzt gespeicherte Kalender wird angezeigt.' : cardError.message);
+          setLoading(false);
+          return;
+        }
         const listBoard = new Map(listRows.map(list => [list.id, list.board_id]));
-        setDueEvents(((cardData ?? []) as Array<{ id: string; title: string; due_at: string; list_id: string }>)
+        nextDueEvents = ((cardData ?? []) as Array<{ id: string; title: string; due_at: string; list_id: string }>)
           .map(card => {
             const boardId = listBoard.get(card.list_id) ?? '';
             return { id: card.id, title: card.title, due_at: card.due_at, boardId, boardName: boardMap.get(boardId) ?? 'Board', kind: 'task' as const };
-          })
-          .filter(item => item.boardId));
-      } else {
-        setDueEvents([]);
+          }).filter(item => item.boardId);
       }
-    } else {
-      setDueEvents([]);
+    }
+    setBoards(nextBoards);
+    const pending = currentUserId ? readQueue(currentUserId) : [];
+    const mergedManual = [...nextManualEvents];
+    for (const action of pending) {
+      if (action.operation === 'delete') {
+        const index = mergedManual.findIndex(event => event.id === action.id);
+        if (index >= 0) mergedManual.splice(index, 1);
+      } else if (action.operation === 'create') {
+        mergedManual.push({ id: action.id, ...action.payload, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), kind: 'manual', boardName: action.payload.board_id ? boardMap.get(action.payload.board_id) ?? 'Board' : null });
+      } else {
+        const index = mergedManual.findIndex(event => event.id === action.id);
+        if (index >= 0) mergedManual[index] = { ...mergedManual[index], ...action.payload, kind: 'manual', boardName: action.payload.board_id ? boardMap.get(action.payload.board_id) ?? 'Board' : null };
+      }
+    }
+    setManualEvents(mergedManual);
+    setDueEvents(nextDueEvents);
+    if (currentUserId) {
+      try { window.localStorage.setItem(cacheKey(currentUserId), JSON.stringify({ boards: nextBoards, manualEvents: mergedManual, dueEvents: nextDueEvents })); } catch {}
     }
     setLoading(false);
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    const handleOnline = () => { if (userId) void syncPendingCalendar(userId).then(() => load()); };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [userId]);
 
   const boardEvents = useMemo<BoardEvent[]>(() => boards.filter(board => board.scheduled_date).map(board => ({
     id: `board-${board.id}`,
@@ -200,10 +342,57 @@ export default function CalendarPage() {
       all_day: allDay,
       board_id: boardId || null,
     };
+    if (!navigator.onLine) {
+      const queue = readQueue(userId);
+      const eventId = editing?.id ?? crypto.randomUUID();
+      const action: PendingCalendarAction = editing
+        ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find((item): item is Extract<PendingCalendarAction, { operation: 'update' }> => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
+        : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
+      const previous = queue.find(item => item.id === eventId);
+      const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
+        ? { ...previous, payload: { ...previous.payload, ...action.payload } }
+        : action;
+      const nextQueue = [...queue.filter(item => item.id !== eventId), nextAction];
+      if (!writeQueue(userId, nextQueue)) {
+        setNotice('Lokaler Speicher ist voll. Der Termin konnte nicht offline vorgemerkt werden.');
+        setSaving(false);
+        return;
+      }
+      const optimistic: CalendarEvent = { id: eventId, ...payload, created_by: userId, created_at: editing?.created_at ?? new Date().toISOString(), updated_at: new Date().toISOString() };
+      const nextEvents = editing
+        ? manualEvents.map(event => event.id === eventId ? { ...optimistic, kind: 'manual' as const, boardName: boardId ? boards.find(board => board.id === boardId)?.name ?? 'Board' : null } : event)
+        : [...manualEvents, { ...optimistic, kind: 'manual' as const, boardName: boardId ? boards.find(board => board.id === boardId)?.name ?? 'Board' : null }];
+      setManualEvents(nextEvents);
+      cacheCalendar(nextEvents);
+      setFormOpen(false);
+      setNotice('Termin lokal gespeichert. Er wird automatisch synchronisiert, sobald die Verbindung wieder besteht.');
+      setSaving(false);
+      return;
+    }
     const result = editing
-      ? await supabase.from('calendar_events').update(payload).eq('id', editing.id).select().single()
+      ? await supabase.from('calendar_events').update({ ...payload, updated_at: new Date().toISOString() }).eq('id', editing.id).select().single()
       : await supabase.from('calendar_events').insert({ ...payload, created_by: userId }).select().single();
     if (result.error || !result.data) {
+      if (/fetch|network|offline|failed to fetch/i.test(result.error?.message ?? '')) {
+        const queue = readQueue(userId);
+        const eventId = editing?.id ?? crypto.randomUUID();
+        const action: PendingCalendarAction = editing
+          ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find((item): item is Extract<PendingCalendarAction, { operation: 'update' }> => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
+          : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
+        const previous = queue.find(item => item.id === eventId);
+        const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
+          ? { ...previous, payload: { ...previous.payload, ...action.payload } }
+          : action;
+        if (writeQueue(userId, [...queue.filter(item => item.id !== eventId), nextAction])) {
+          const optimistic: CalendarEvent = { id: eventId, ...payload, created_by: userId, created_at: editing?.created_at ?? new Date().toISOString(), updated_at: new Date().toISOString() };
+          const nextEvents = editing
+            ? manualEvents.map(event => event.id === eventId ? { ...optimistic, kind: 'manual' as const, boardName: boardId ? boards.find(board => board.id === boardId)?.name ?? 'Board' : null } : event)
+            : [...manualEvents, { ...optimistic, kind: 'manual' as const, boardName: boardId ? boards.find(board => board.id === boardId)?.name ?? 'Board' : null }];
+          setManualEvents(nextEvents); cacheCalendar(nextEvents); setFormOpen(false);
+          setNotice('Verbindung unterbrochen. Termin lokal vorgemerkt und wird später synchronisiert.');
+          setSaving(false); return;
+        }
+      }
       setNotice(result.error?.message ?? 'Termin konnte nicht gespeichert werden.');
       setSaving(false);
       return;
@@ -215,8 +404,26 @@ export default function CalendarPage() {
 
   async function deleteEvent() {
     if (!supabase || !editing || !window.confirm(`Termin „${editing.title}“ wirklich löschen?`)) return;
+    if (!userId) return;
+    const queue = readQueue(userId);
+    const previous = queue.find(item => item.id === editing.id);
+    const nextQueue = previous?.operation === 'create'
+      ? queue.filter(item => item.id !== editing.id)
+      : [...queue.filter(item => item.id !== editing.id), { operation: 'delete' as const, id: editing.id, user_id: userId }];
+    if (!navigator.onLine) {
+      if (!writeQueue(userId, nextQueue)) return setNotice('Lokaler Speicher ist voll. Termin konnte nicht zur Löschung vorgemerkt werden.');
+      const nextEvents = manualEvents.filter(event => event.id !== editing.id);
+      setManualEvents(nextEvents); cacheCalendar(nextEvents); setFormOpen(false); setEditing(null);
+      setNotice('Termin lokal gelöscht. Die Löschung wird bei der nächsten Verbindung synchronisiert.');
+      return;
+    }
     const { error } = await supabase.from('calendar_events').delete().eq('id', editing.id);
-    if (error) setNotice(error.message);
+    if (error && /fetch|network|offline|failed to fetch/i.test(error.message)) {
+      if (!writeQueue(userId, nextQueue)) return setNotice('Lokaler Speicher ist voll. Termin konnte nicht zur Löschung vorgemerkt werden.');
+      const nextEvents = manualEvents.filter(event => event.id !== editing.id);
+      setManualEvents(nextEvents); cacheCalendar(nextEvents); setFormOpen(false); setEditing(null);
+      setNotice('Verbindung unterbrochen. Löschung lokal vorgemerkt und wird später synchronisiert.');
+    } else if (error) setNotice(error.message);
     else { setFormOpen(false); setEditing(null); await load(); }
   }
 
@@ -251,6 +458,16 @@ export default function CalendarPage() {
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>×</button></div>}
       </article>
     </section>
+    {syncConflict && <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="calendar-conflict-title">
+      <div className="board-create-dialog">
+        <header><div><p className="eyebrow">Offline-Synchronisierung</p><h2 id="calendar-conflict-title">Kalender-Konflikt</h2><p>Der Termin wurde auf einem anderen Gerät geändert. Welche Version soll gelten?</p></div></header>
+        <div className="board-create-fields">
+          <section><strong>Deine Offline-Version</strong><p>{syncConflict.local.title ?? 'Ohne Titel'}</p><p className="muted">{syncConflict.local.starts_at ? new Date(syncConflict.local.starts_at).toLocaleString('de-DE') : 'Kein Startzeitpunkt'}</p><p>{syncConflict.local.description || 'Keine Beschreibung'}</p></section>
+          <section><strong>Server-Version</strong>{syncConflict.server ? <><p>{syncConflict.server.title}</p><p className="muted">{new Date(syncConflict.server.starts_at).toLocaleString('de-DE')}</p><p>{syncConflict.server.description || 'Keine Beschreibung'}</p></> : <p>Der Termin wurde auf dem Server gelöscht.</p>}</section>
+        </div>
+        <footer><div></div><div><button className="ghost" onClick={() => void resolveCalendarConflict('server')}>Server-Version übernehmen</button><button className="primary" onClick={() => void resolveCalendarConflict('local')} disabled={!syncConflict.server}>Meine Offline-Version behalten</button></div></footer>
+      </div>
+    </div>}
     {formOpen && <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="calendar-event-title">
       <div className="board-create-dialog calendar-event-dialog">
         <header><div><p className="eyebrow">Kalender</p><h2 id="calendar-event-title">{editing ? 'Termin bearbeiten' : 'Termin anlegen'}</h2><p>Lege einen eigenen Termin an oder ordne ihn optional einem Board zu.</p></div><button className="modal-close" onClick={() => setFormOpen(false)} aria-label="Schließen">×</button></header>

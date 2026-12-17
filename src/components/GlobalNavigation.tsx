@@ -1,6 +1,12 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { supabase } from '@/lib/supabase-browser';
+
+const OFFLINE_SIMULATION_KEY = 'essentia.simulateOffline';
+function isOfflineSimulationEnabled() {
+  try { return window.localStorage.getItem(OFFLINE_SIMULATION_KEY) === 'true'; } catch { return false; }
+}
 
 const items = [
   ['Übersicht', '/', '⌂'],
@@ -15,6 +21,39 @@ const items = [
 export default function GlobalNavigation() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [mobileVisible, setMobileVisible] = useState(false);
+  const [offlineSimulation, setOfflineSimulation] = useState(false);
+
+  useEffect(() => {
+    try { setOfflineSimulation(isOfflineSimulationEnabled()); } catch {}
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      if (isOfflineSimulationEnabled()) {
+        const rawUrl = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+        try {
+          if (new URL(rawUrl, window.location.href).hostname.endsWith('.supabase.co')) {
+            return Promise.reject(new TypeError('Essentia: Offline-Modus ist aktiviert.'));
+          }
+        } catch {}
+      }
+      return originalFetch(input, init);
+    }) as typeof window.fetch;
+    return () => { window.fetch = originalFetch; };
+  }, []);
+
+  function toggleOfflineSimulation() {
+    const next = !offlineSimulation;
+    try { window.localStorage.setItem(OFFLINE_SIMULATION_KEY, String(next)); } catch {}
+    setOfflineSimulation(next);
+    if (next) {
+      try { Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false }); } catch {}
+      void supabase?.realtime.disconnect();
+      window.dispatchEvent(new Event('offline'));
+    } else {
+      try { Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true }); } catch {}
+      void supabase?.realtime.connect();
+      window.dispatchEvent(new Event('online'));
+    }
+  }
 
   useEffect(() => {
     const sync = () => {
@@ -62,12 +101,18 @@ export default function GlobalNavigation() {
     };
   }, [mobileOpen]);
 
-  if (!mobileVisible) return null;
-
   const path = typeof window !== 'undefined' ? window.location.pathname : '/';
 
   return (
-    <div className={mobileOpen ? 'mobile-navigation mobile-navigation-open' : 'mobile-navigation'}>
+    <>
+      <div role="group" aria-label="Offline-Modus testen" style={{ position: 'fixed', right: 18, bottom: 18, zIndex: 2147483647, display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, border: `2px solid ${offlineSimulation ? '#c2410c' : '#526b55'}`, background: offlineSimulation ? '#fff7ed' : '#ffffff', color: offlineSimulation ? '#9a3412' : '#263b2b', boxShadow: '0 6px 24px rgba(0,0,0,.22)', fontSize: 13, fontWeight: 650 }}>
+        <span aria-hidden="true" style={{ width: 9, height: 9, flex: '0 0 9px', borderRadius: 99, background: offlineSimulation ? '#c2410c' : '#16a34a' }} />
+        <span aria-live="polite">{offlineSimulation ? 'Offline-Modus aktiv' : 'Online verbunden'}</span>
+        <button type="button" onClick={toggleOfflineSimulation} aria-pressed={offlineSimulation} style={{ border: 0, borderRadius: 8, padding: '9px 12px', background: offlineSimulation ? '#c2410c' : '#526b55', color: '#fff', fontWeight: 750, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+          {offlineSimulation ? 'Online aktivieren' : 'Offline-Modus testen'}
+        </button>
+      </div>
+      {mobileVisible && <div className={mobileOpen ? 'mobile-navigation mobile-navigation-open' : 'mobile-navigation'}>
       <button
         type="button"
         className="mobile-menu-toggle"
@@ -105,6 +150,7 @@ export default function GlobalNavigation() {
           ))}
         </nav>
       </aside>
-    </div>
+      </div>}
+    </>
   );
 }

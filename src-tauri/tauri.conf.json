@@ -11,7 +11,7 @@
       {
         "label": "main",
         "title": "Essentia",
-        "url": "https://orgaplattform.vercel.app/boards",
+        "url": "about:blank",
         "width": 1440,
         "height": 920,
         "minWidth": 1024,
@@ -28,6 +28,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "resources": ["resources/desktop/"],
     "category": "Productivity",
     "shortDescription": "Essentia – Alles Wesentliche. Ein Ort.",
     "longDescription": "Die Essentia Desktop-Anwendung für Aufgaben, Boards und Teamarbeit.",
