@@ -16,6 +16,7 @@ type PendingCalendarAction =
   | { operation: 'create'; id: string; user_id: string; payload: Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> }
   | { operation: 'update'; id: string; user_id: string; base_updated_at?: string; payload: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id' | 'updated_at'>> }
   | { operation: 'delete'; id: string; user_id: string };
+type CalendarSyncConflict = { id: string; local: PendingCalendarAction extends infer _T ? Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id'>> : never; server: CalendarEvent | null };
 type CalendarItem =
   | BoardEvent
   | (CalendarEvent & { kind: 'manual'; boardName: string | null })
@@ -53,6 +54,7 @@ export default function CalendarPage() {
   const [allDay, setAllDay] = useState(false);
   const [boardId, setBoardId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncConflict, setSyncConflict] = useState<CalendarSyncConflict | null>(null);
 
   const cacheKey = (id: string) => `essentia.offline.${id}.calendar`;
   const queueKey = (id: string) => `essentia.offline.${id}.pending-calendar`;
@@ -82,13 +84,14 @@ export default function CalendarPage() {
           error = insertError;
         }
       } else if (action.operation === 'update') {
-        const { data: current, error: lookupError } = await supabase.from('calendar_events').select('id,updated_at').eq('id', action.id).maybeSingle();
+        const { data: current, error: lookupError } = await supabase.from('calendar_events').select('*').eq('id', action.id).maybeSingle();
         if (lookupError) error = lookupError;
         else if (!current || (action.base_updated_at && current.updated_at !== action.base_updated_at)) {
           remaining.push(...queue.slice(index));
+          setSyncConflict({ id: action.id, local: action.payload, server: current as CalendarEvent | null });
           setNotice(!current
-            ? 'Ein offline bearbeiteter Kalendertermin wurde zwischenzeitlich auf dem Server gelöscht. Die Änderung bleibt lokal erhalten und wurde nicht überschrieben.'
-            : 'Änderungskonflikt im Kalender: Ein Termin wurde auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten und wurde nicht überschrieben.');
+            ? 'Ein offline bearbeiteter Kalendertermin wurde zwischenzeitlich auf dem Server gelöscht. Die Änderung bleibt lokal erhalten.'
+            : 'Änderungskonflikt im Kalender: Bitte entscheide, welche Version gelten soll.');
           break;
         } else {
           const { error: updateError } = await supabase.from('calendar_events').update(action.payload).eq('id', action.id);
@@ -103,6 +106,30 @@ export default function CalendarPage() {
     writeQueue(currentUserId, remaining);
     if (remaining.length) setNotice('Einige Kalenderänderungen warten noch auf Synchronisierung.');
   }
+  async function resolveCalendarConflict(choice: 'server' | 'local') {
+    if (!userId || !syncConflict) return;
+    const queue = readQueue(userId);
+    if (choice === 'server') {
+      writeQueue(userId, queue.filter(item => !(item.operation === 'update' && item.id === syncConflict.id)));
+      setSyncConflict(null);
+      setNotice('Die Server-Version wurde übernommen.');
+      await load();
+      return;
+    }
+    if (!syncConflict.server) {
+      setNotice('Der Termin wurde auf dem Server gelöscht. Die lokale Änderung kann hier nicht automatisch wiederhergestellt werden.');
+      return;
+    }
+    const nextQueue = queue.map(item => item.operation === 'update' && item.id === syncConflict.id
+      ? { ...item, base_updated_at: syncConflict.server!.updated_at }
+      : item);
+    writeQueue(userId, nextQueue);
+    setSyncConflict(null);
+    setNotice('Deine lokale Version wird erneut synchronisiert.');
+    await syncPendingCalendar(userId);
+    await load();
+  }
+
   async function load() {
     if (!supabase) return;
     setLoading(true);
@@ -431,6 +458,16 @@ export default function CalendarPage() {
         {notice && <div className="notice">{notice}<button onClick={() => setNotice('')}>×</button></div>}
       </article>
     </section>
+    {syncConflict && <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="calendar-conflict-title">
+      <div className="board-create-dialog">
+        <header><div><p className="eyebrow">Offline-Synchronisierung</p><h2 id="calendar-conflict-title">Kalender-Konflikt</h2><p>Der Termin wurde auf einem anderen Gerät geändert. Welche Version soll gelten?</p></div></header>
+        <div className="board-create-fields">
+          <section><strong>Deine Offline-Version</strong><p>{syncConflict.local.title ?? 'Ohne Titel'}</p><p className="muted">{syncConflict.local.starts_at ? new Date(syncConflict.local.starts_at).toLocaleString('de-DE') : 'Kein Startzeitpunkt'}</p><p>{syncConflict.local.description || 'Keine Beschreibung'}</p></section>
+          <section><strong>Server-Version</strong>{syncConflict.server ? <><p>{syncConflict.server.title}</p><p className="muted">{new Date(syncConflict.server.starts_at).toLocaleString('de-DE')}</p><p>{syncConflict.server.description || 'Keine Beschreibung'}</p></> : <p>Der Termin wurde auf dem Server gelöscht.</p>}</section>
+        </div>
+        <footer><div></div><div><button className="ghost" onClick={() => void resolveCalendarConflict('server')}>Server-Version übernehmen</button><button className="primary" onClick={() => void resolveCalendarConflict('local')} disabled={!syncConflict.server}>Meine Offline-Version behalten</button></div></footer>
+      </div>
+    </div>}
     {formOpen && <div className="board-create-overlay" role="dialog" aria-modal="true" aria-labelledby="calendar-event-title">
       <div className="board-create-dialog calendar-event-dialog">
         <header><div><p className="eyebrow">Kalender</p><h2 id="calendar-event-title">{editing ? 'Termin bearbeiten' : 'Termin anlegen'}</h2><p>Lege einen eigenen Termin an oder ordne ihn optional einem Board zu.</p></div><button className="modal-close" onClick={() => setFormOpen(false)} aria-label="Schließen">×</button></header>
