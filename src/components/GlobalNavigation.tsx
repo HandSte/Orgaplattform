@@ -105,10 +105,11 @@ export default function GlobalNavigation() {
 
   return (
     <>
-      <div style={{ position: 'fixed', top: 14, right: 16, zIndex: 10001, display: 'flex', alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 10, border: `1px solid ${offlineSimulation ? '#d97706' : '#d1d9d0'}`, background: offlineSimulation ? '#fff7ed' : '#ffffff', color: offlineSimulation ? '#9a3412' : '#445247', boxShadow: '0 2px 10px rgba(0,0,0,.08)', fontSize: 12 }}>
-        <span aria-live="polite">{offlineSimulation ? 'Offline-Simulation aktiv' : 'Online'}</span>
-        <button type="button" onClick={toggleOfflineSimulation} aria-pressed={offlineSimulation} style={{ border: 0, borderRadius: 7, padding: '6px 9px', background: offlineSimulation ? '#c2410c' : '#526b55', color: '#fff', fontWeight: 650, cursor: 'pointer' }}>
-          {offlineSimulation ? 'Offline beenden' : 'Offline testen'}
+      <div role="group" aria-label="Offline-Modus testen" style={{ position: 'fixed', right: 18, bottom: 18, zIndex: 2147483647, display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', borderRadius: 12, border: `2px solid ${offlineSimulation ? '#c2410c' : '#526b55'}`, background: offlineSimulation ? '#fff7ed' : '#ffffff', color: offlineSimulation ? '#9a3412' : '#263b2b', boxShadow: '0 6px 24px rgba(0,0,0,.22)', fontSize: 13, fontWeight: 650 }}>
+        <span aria-hidden="true" style={{ width: 9, height: 9, flex: '0 0 9px', borderRadius: 99, background: offlineSimulation ? '#c2410c' : '#16a34a' }} />
+        <span aria-live="polite">{offlineSimulation ? 'Offline-Modus aktiv' : 'Online verbunden'}</span>
+        <button type="button" onClick={toggleOfflineSimulation} aria-pressed={offlineSimulation} style={{ border: 0, borderRadius: 8, padding: '9px 12px', background: offlineSimulation ? '#c2410c' : '#526b55', color: '#fff', fontWeight: 750, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+          {offlineSimulation ? 'Online aktivieren' : 'Offline-Modus testen'}
         </button>
       </div>
       {mobileVisible && <div className={mobileOpen ? 'mobile-navigation mobile-navigation-open' : 'mobile-navigation'}>
