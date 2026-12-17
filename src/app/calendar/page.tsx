@@ -14,7 +14,7 @@ type BoardEvent = {
 };
 type PendingCalendarAction =
   | { operation: 'create'; id: string; user_id: string; payload: Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> }
-  | { operation: 'update'; id: string; user_id: string; payload: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id' | 'updated_at'>> }
+  | { operation: 'update'; id: string; user_id: string; base_updated_at?: string; payload: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id' | 'updated_at'>> }
   | { operation: 'delete'; id: string; user_id: string };
 type CalendarItem =
   | BoardEvent
@@ -82,8 +82,18 @@ export default function CalendarPage() {
           error = insertError;
         }
       } else if (action.operation === 'update') {
-        const { error: updateError } = await supabase.from('calendar_events').update(action.payload).eq('id', action.id);
-        error = updateError;
+        const { data: current, error: lookupError } = await supabase.from('calendar_events').select('id,updated_at').eq('id', action.id).maybeSingle();
+        if (lookupError) error = lookupError;
+        else if (!current || (action.base_updated_at && current.updated_at !== action.base_updated_at)) {
+          remaining.push(...queue.slice(index));
+          setNotice(!current
+            ? 'Ein offline bearbeiteter Kalendertermin wurde zwischenzeitlich auf dem Server gelöscht. Die Änderung bleibt lokal erhalten und wurde nicht überschrieben.'
+            : 'Änderungskonflikt im Kalender: Ein Termin wurde auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten und wurde nicht überschrieben.');
+          break;
+        } else {
+          const { error: updateError } = await supabase.from('calendar_events').update(action.payload).eq('id', action.id);
+          error = updateError;
+        }
       } else {
         const { error: deleteError } = await supabase.from('calendar_events').delete().eq('id', action.id);
         error = deleteError;
@@ -309,7 +319,7 @@ export default function CalendarPage() {
       const queue = readQueue(userId);
       const eventId = editing?.id ?? crypto.randomUUID();
       const action: PendingCalendarAction = editing
-        ? { operation: 'update', id: eventId, user_id: userId, payload: { ...payload, updated_at: new Date().toISOString() } }
+        ? { operation: 'update', id: eventId, user_id: userId, base_updated_at: queue.find(item => item.id === eventId && item.operation === 'update')?.base_updated_at ?? editing.updated_at, payload: { ...payload, updated_at: new Date().toISOString() } }
         : { operation: 'create', id: eventId, user_id: userId, payload: { ...payload, created_by: userId } as Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> };
       const previous = queue.find(item => item.id === eventId);
       const nextAction: PendingCalendarAction = previous?.operation === 'create' && action.operation === 'update'
