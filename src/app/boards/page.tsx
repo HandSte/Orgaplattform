@@ -1068,7 +1068,7 @@ export default function BoardsPage() {
         window.alert(`Der Boardname „${boardNameDraft.trim()}“ ist bereits vorhanden. Bitte wähle einen anderen Namen.`);
       } else if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error?.message ?? '')) {
         const updatedAt = new Date().toISOString();
-        const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt };
+        const update: PendingBoardUpdate = { id: activeBoard.id, name: cleanName, description: boardDescriptionDraft.trim() || null, updated_at: updatedAt, base_updated_at: readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId))?.find((item) => item.id === activeBoard.id)?.base_updated_at ?? activeBoard.updated_at };
         const queue = readEssentiaCache<PendingBoardUpdate[]>(pendingBoardsKey(userId)) ?? [];
         writeEssentiaCache(pendingBoardsKey(userId), [...queue.filter((item) => item.id !== activeBoard.id), update]);
         const updatedBoard = { ...activeBoard, name: update.name, description: update.description, updated_at: updatedAt };
@@ -1176,7 +1176,7 @@ export default function BoardsPage() {
         return;
       }
       writeEssentiaCache(key, queue.map((item) => item.id === conflict.id ? { ...item, base_updated_at: String(conflict.server?.updated_at ?? '') } : item));
-    } else {
+    } else if (conflict.kind === 'list') {
       const key = pendingListsKey(userId);
       const queue = readEssentiaCache<PendingListChange[]>(key) ?? [];
       if (choice === 'server') {
@@ -1191,6 +1191,18 @@ export default function BoardsPage() {
         setNotice('Die Liste existiert auf dem Server nicht mehr. Die lokale Version kann hier nicht automatisch wiederhergestellt werden.');
         return;
       }
+      writeEssentiaCache(key, queue.map((item) => item.id === conflict.id ? { ...item, base_updated_at: String(conflict.server?.updated_at ?? '') } : item));
+    } else {
+      const key = pendingBoardsKey(userId);
+      const queue = readEssentiaCache<PendingBoardUpdate[]>(key) ?? [];
+      if (choice === 'server') {
+        writeEssentiaCache(key, queue.filter((item) => item.id !== conflict.id));
+        setSyncConflict(null);
+        setBoards((current) => current.map((board) => board.id === conflict.id ? (conflict.server as unknown as Board) : board));
+        setNotice('Die Server-Version der Board-Einstellungen wurde übernommen.');
+        return;
+      }
+      if (!conflict.server) { setNotice('Das Board existiert auf dem Server nicht mehr. Die lokale Änderung kann nicht angewendet werden.'); return; }
       writeEssentiaCache(key, queue.map((item) => item.id === conflict.id ? { ...item, base_updated_at: String(conflict.server?.updated_at ?? '') } : item));
     }
     setSyncConflict(null);
@@ -1269,13 +1281,13 @@ export default function BoardsPage() {
                   <strong>Deine Offline-Version</strong>
                   {syncConflict.kind === 'card' ? <>
                     <p><b>Titel:</b> {String(syncConflict.local.title ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.local.description ?? '—')}</p><p><b>Priorität:</b> {String(syncConflict.local.priority ?? '—')}</p><p><b>Fälligkeit:</b> {String(syncConflict.local.due_at ?? '—')}</p>
-                  </> : <p><b>Listenname:</b> {String(syncConflict.local.name ?? '—')}</p>}
+                  </> : syncConflict.kind === 'list' ? <p><b>Listenname:</b> {String(syncConflict.local.name ?? '—')}</p> : <><p><b>Boardname:</b> {String(syncConflict.local.name ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.local.description ?? '—')}</p></>}
                 </section>
                 <section className="module-card">
                   <strong>Aktuelle Server-Version</strong>
                   {syncConflict.server ? syncConflict.kind === 'card' ? <>
                     <p><b>Titel:</b> {String(syncConflict.server.title ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.server.description ?? '—')}</p><p><b>Priorität:</b> {String(syncConflict.server.priority ?? '—')}</p><p><b>Fälligkeit:</b> {String(syncConflict.server.due_at ?? '—')}</p>
-                  </> : <p><b>Listenname:</b> {String(syncConflict.server.name ?? '—')}</p> : <p>Der Eintrag wurde auf dem Server gelöscht.</p>}
+                  </> : syncConflict.kind === 'list' ? <p><b>Listenname:</b> {String(syncConflict.server.name ?? '—')}</p> : <><p><b>Boardname:</b> {String(syncConflict.server.name ?? '—')}</p><p><b>Beschreibung:</b> {String(syncConflict.server.description ?? '—')}</p></> : <p>Der Eintrag wurde auf dem Server gelöscht.</p>}
                 </section>
               </div>
               <footer><button className="ghost" onClick={() => void resolveSyncConflict('server')}>Server-Version übernehmen</button><button className="primary" onClick={() => void resolveSyncConflict('local')} disabled={!syncConflict.server}>Meine Offline-Version behalten</button></footer>
