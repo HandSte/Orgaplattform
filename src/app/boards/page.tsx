@@ -29,7 +29,7 @@ type PendingBoardCreate = {
   lists: List[];
 };
 
-type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string };
+type PendingListChange = { operation: 'create' | 'update' | 'delete'; id: string; board_id: string; name: string; position?: number; created_at?: string; updated_at: string; base_updated_at?: string };
 type PendingComment = { id: string; card_id: string; author_id: string; body: string; created_at: string };
 type PendingChecklistAction = { operation: 'create' | 'update' | 'delete'; id: string; card_id: string; title?: string; completed?: boolean; position?: number; created_by?: string; updated_at?: string };
 
@@ -413,6 +413,19 @@ export default function BoardsPage() {
         if (cancelled) return;
         const item = queue[index];
         const { operation, ...values } = item;
+        if (operation === 'update' && item.base_updated_at) {
+          const { data: current, error: readError } = await supabase!.from('lists').select('updated_at').eq('id', item.id).maybeSingle();
+          if (readError) {
+            remaining.push(...queue.slice(index));
+            setNotice(`Synchronisierung angehalten: Listenänderung konnte nicht auf Konflikte geprüft werden. ${readError.message}`);
+            break;
+          }
+          if (!current || current.updated_at !== item.base_updated_at) {
+            remaining.push(...queue.slice(index));
+            setNotice('Synchronisierung angehalten: Diese Liste wurde zwischenzeitlich auf einem anderen Gerät geändert. Deine Offline-Änderung bleibt lokal erhalten.');
+            break;
+          }
+        }
         const result = operation === 'create'
           ? await supabase!.from('lists').upsert(values, { onConflict: 'id' })
           : operation === 'delete'
@@ -764,7 +777,7 @@ export default function BoardsPage() {
     const updatedAt = new Date().toISOString();
     if (!navigator.onLine) {
       const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
-      writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+      writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt, base_updated_at: list.updated_at }]);
       setPendingListCount(queue.length + 1);
       setLists((current) => current.map((item) => (item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item)));
       const cached = readEssentiaCache<CachedBoardSnapshot>(boardSnapshotCacheKey(userId, list.board_id));
@@ -776,7 +789,7 @@ export default function BoardsPage() {
     if (error) {
       if (!navigator.onLine || /fetch|network|offline|failed to fetch/i.test(error.message)) {
         const queue = readEssentiaCache<PendingListChange[]>(pendingListsKey(userId)) ?? [];
-        writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt }]);
+        writeEssentiaCache(pendingListsKey(userId), [...queue, { operation: 'update', id: list.id, board_id: list.board_id, name: name.trim(), updated_at: updatedAt, base_updated_at: list.updated_at }]);
         setPendingListCount(queue.length + 1);
         setLists((current) => current.map((item) => item.id === list.id ? { ...item, name: name.trim(), updated_at: updatedAt } : item));
         setNotice('Verbindung unterbrochen. Listenname lokal geändert und vorgemerkt.');
