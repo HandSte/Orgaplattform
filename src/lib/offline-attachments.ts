@@ -4,6 +4,7 @@ export type OfflineAttachment = {
   id: string;
   card_id: string;
   board_id: string;
+  uploader_id: string;
   file_name: string;
   mime_type: string | null;
   size_bytes: number;
@@ -13,7 +14,7 @@ export type OfflineAttachment = {
 
 const DB_NAME = 'essentia-offline-files';
 const STORE_NAME = 'attachments';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -25,6 +26,8 @@ function openDatabase(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
         store.createIndex('card_id', 'card_id', { unique: false });
       }
+      const store = request.transaction?.objectStore(STORE_NAME);
+      if (store && !store.indexNames.contains('uploader_id')) store.createIndex('uploader_id', 'uploader_id', { unique: false });
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('Lokaler Dateispeicher konnte nicht geöffnet werden.'));
@@ -43,7 +46,7 @@ export async function saveOfflineAttachment(item: OfflineAttachment): Promise<vo
   db.close();
 }
 
-export async function getOfflineAttachments(cardId: string): Promise<OfflineAttachment[]> {
+export async function getOfflineAttachments(cardId: string, userId: string): Promise<OfflineAttachment[]> {
   const db = await openDatabase();
   const items = await new Promise<OfflineAttachment[]>((resolve, reject) => {
     const request = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).index('card_id').getAll(cardId);
@@ -51,7 +54,27 @@ export async function getOfflineAttachments(cardId: string): Promise<OfflineAtta
     request.onerror = () => reject(request.error ?? new Error('Lokale Dateien konnten nicht geladen werden.'));
   });
   db.close();
-  return items.sort((a, b) => a.created_at.localeCompare(b.created_at));
+  return items.filter((item) => item.uploader_id === userId).sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+export async function removeOfflineAttachmentsForBoard(boardId: string, userId: string): Promise<void> {
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const item = cursor.value as OfflineAttachment;
+      if (item.board_id === boardId && item.uploader_id === userId) cursor.delete();
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('Lokale Board-Dateien konnten nicht gelöscht werden.'));
+    tx.onabort = () => reject(tx.error ?? new Error('Lokaler Löschvorgang wurde abgebrochen.'));
+  });
+  db.close();
 }
 
 export async function removeOfflineAttachment(id: string): Promise<void> {
@@ -74,7 +97,7 @@ export async function syncOfflineAttachments(client: SupabaseClient, userId: str
   });
   db.close();
   let synced = 0;
-  for (const item of items.filter((entry) => !cardId || entry.card_id === cardId)) {
+  for (const item of items.filter((entry) => entry.uploader_id === userId && (!cardId || entry.card_id === cardId))) {
     const safeName = item.file_name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const path = `${item.board_id}/${item.card_id}/${item.id}-${safeName}`;
     const { data: existingRow, error: lookupError } = await client
