@@ -16,7 +16,7 @@ type PendingCalendarAction =
   | { operation: 'create'; id: string; user_id: string; payload: Omit<CalendarEvent, 'id' | 'created_at' | 'updated_at'> }
   | { operation: 'update'; id: string; user_id: string; base_updated_at?: string; payload: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id' | 'updated_at'>> }
   | { operation: 'delete'; id: string; user_id: string };
-type CalendarSyncConflict = { id: string; local: PendingCalendarAction extends infer _T ? Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id'>> : never; server: CalendarEvent | null };
+type CalendarSyncConflict = { id: string; local: Partial<Pick<CalendarEvent, 'title' | 'description' | 'starts_at' | 'ends_at' | 'all_day' | 'board_id'>>; server: CalendarEvent | null };
 type CalendarItem =
   | BoardEvent
   | (CalendarEvent & { kind: 'manual'; boardName: string | null })
